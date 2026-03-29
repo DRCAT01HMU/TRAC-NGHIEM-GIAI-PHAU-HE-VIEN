@@ -1,0 +1,1577 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TRẮC NGHIỆM GIẢI PHẪU HỆ VIỀN</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap');
+        body { font-family: 'Inter', sans-serif; }
+        .custom-scrollbar::-webkit-scrollbar { width: 6px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: #f1f1f1; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #fbbf24; border-radius: 10px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #d97706; }
+        .option-transition { transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1); }
+        html { scroll-behavior: smooth; }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900">
+    
+    <!-- Giao diện React sẽ render vào đây -->
+    <div id="root"></div>
+
+    <!-- CODE XỬ LÝ LOGIC (Đặt lên trên để đảm bảo an toàn) -->
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        // Bộ Parser thông minh thế hệ mới: Xử lý ngắt dòng & thu thập giải thích
+        function parseQuizData(text) {
+            const lines = text.split('\n').map(l => l.trim()).filter(l => l);
+            const questions = [];
+            let currentQ = null;
+            let currentOption = null;
+            let contextBuffer = [];
+
+            lines.forEach(line => {
+                const isOptionA = line.match(/^A[\.\)\:\-\/]\s*(.*)/i);
+                const isOptionB = line.match(/^B[\.\)\:\-\/]\s*(.*)/i);
+                const isOptionC = line.match(/^C[\.\)\:\-\/]\s*(.*)/i);
+                const isOptionD = line.match(/^D[\.\)\:\-\/]\s*(.*)/i);
+                const isOptionE = line.match(/^E[\.\)\:\-\/]\s*(.*)/i);
+                const isAnswer = line.match(/^Đáp án.*?\s*([A-E])/i);
+                const isQuestionHeader = line.match(/^(?:Câu|Question)\s*(\d+)[\.\:\-\)]?\s*(.*)/i);
+
+                if (isQuestionHeader && !isOptionA && !isOptionB && !isOptionC && !isOptionD && !isOptionE && !isAnswer) {
+                    if (currentQ) questions.push(currentQ);
+                    
+                    let id = isQuestionHeader[1];
+                    let textPart = isQuestionHeader[2] || '';
+                    if (contextBuffer.length > 0) {
+                        textPart = contextBuffer.join('\n') + '\n\n' + textPart;
+                        contextBuffer = [];
+                    }
+                    currentQ = { id: id, question: textPart, options: {}, answer: '', explanation: '' };
+                    currentOption = null;
+                } else if (isAnswer) {
+                    if (currentQ) {
+                        currentQ.answer = isAnswer[1].toUpperCase();
+                        currentOption = 'explanation'; 
+                    }
+                } else if (currentQ) {
+                    if (isOptionA) { currentQ.options['A'] = isOptionA[1].trim(); currentOption = 'A'; }
+                    else if (isOptionB) { currentQ.options['B'] = isOptionB[1].trim(); currentOption = 'B'; }
+                    else if (isOptionC) { currentQ.options['C'] = isOptionC[1].trim(); currentOption = 'C'; }
+                    else if (isOptionD) { currentQ.options['D'] = isOptionD[1].trim(); currentOption = 'D'; }
+                    else if (isOptionE) { currentQ.options['E'] = isOptionE[1].trim(); currentOption = 'E'; }
+                    else if (line.match(/^Giải thích/i)) {
+                        currentOption = 'explanation';
+                        currentQ.explanation = line.replace(/^Giải thích.*?\:\s*/i, '');
+                    }
+                    else {
+                        if (currentOption === 'explanation') {
+                            currentQ.explanation += (currentQ.explanation ? '\n' : '') + line;
+                        } else if (currentOption) {
+                            currentQ.options[currentOption] += ' ' + line;
+                        } else {
+                            currentQ.question += '\n' + line;
+                        }
+                    }
+                } else {
+                    if (line.match(/^(Tình huống|Case|Trường hợp)/i)) {
+                        contextBuffer.push(line);
+                    } else if (contextBuffer.length > 0 && !line.match(/^(CÂU HỎI TRẮC NGHIỆM|TEAMDRCAT|Tài liệu|Phần|Mục|Bảng)/i)) {
+                        contextBuffer.push(line);
+                    }
+                }
+            });
+            
+            if (currentQ) questions.push(currentQ);
+            return questions;
+        }
+
+        function App() {
+            const [appState, setAppState] = useState('intro');
+            const [questions, setQuestions] = useState([]);
+            const [currentIndex, setCurrentIndex] = useState(0);
+            const [answers, setAnswers] = useState({});
+            const [flagged, setFlagged] = useState(new Set());
+            const [timeRemaining, setTimeRemaining] = useState(90 * 60); 
+            const [showMatrix, setShowMatrix] = useState(false);
+            const [isPaused, setIsPaused] = useState(false);
+            
+            const scrollContainerRef = useRef(null);
+
+            useEffect(() => {
+                const rawData = document.getElementById('quizData').textContent || '';
+                setQuestions(parseQuizData(rawData));
+            }, []);
+
+            useEffect(() => {
+                if (appState === 'result' && scrollContainerRef.current) {
+                    scrollContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+                }
+            }, [appState]);
+
+            useEffect(() => {
+                let timer;
+                if (appState === 'quiz' && !isPaused && timeRemaining > 0) {
+                    timer = setInterval(() => setTimeRemaining(p => p - 1), 1000);
+                } else if (timeRemaining <= 0 && appState === 'quiz') {
+                    setAppState('result');
+                }
+                return () => clearInterval(timer);
+            }, [appState, timeRemaining, isPaused]);
+
+            const formatTime = (seconds) => {
+                const h = Math.floor(seconds / 3600);
+                const m = Math.floor((seconds % 3600) / 60);
+                const s = seconds % 60;
+                if (h > 0) return `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+                return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+            };
+
+            const startQuiz = () => {
+                setAppState('quiz');
+                setAnswers({});
+                setFlagged(new Set());
+                setTimeRemaining(90 * 60);
+                setCurrentIndex(0);
+                setIsPaused(false);
+            };
+
+            const restartQuiz = () => {
+                setAppState('intro');
+                setAnswers({});
+                setFlagged(new Set());
+                setTimeRemaining(90 * 60);
+                setCurrentIndex(0);
+                setShowMatrix(false);
+                if (scrollContainerRef.current) {
+                    scrollContainerRef.current.scrollTo({ top: 0 });
+                }
+            };
+
+            const togglePause = () => { if (appState === 'quiz') setIsPaused(!isPaused); };
+
+            const handleSelectAnswer = (key) => {
+                if (answers[currentIndex] || appState !== 'quiz' || isPaused) return;
+                setAnswers(prev => ({ ...prev, [currentIndex]: key }));
+            };
+
+            const toggleFlag = () => {
+                const newFlagged = new Set(flagged);
+                if (newFlagged.has(currentIndex)) newFlagged.delete(currentIndex);
+                else newFlagged.add(currentIndex);
+                setFlagged(newFlagged);
+            };
+
+            const calculateScore = () => questions.reduce((acc, q, i) => (answers[i] === q.answer ? acc + 1 : acc), 0);
+
+            const getEncouragement = () => {
+                if(questions.length === 0) return null;
+                const score = calculateScore();
+                const percent = score / questions.length;
+                if (percent >= 0.9) return { title: "Cảm Xúc & Trí Nhớ Hoàn Hảo!", text: "Xuất sắc! Hải mã và hạch hạnh nhân của bạn hoạt động vô cùng hoàn hảo. Kiến thức hệ viền rất vững vàng!", icon: "fa-brain", color: "text-amber-700 bg-amber-100 border-amber-300" };
+                if (percent >= 0.7) return { title: "Điều Hòa Tốt!", text: "Rất tốt! Khả năng ghi nhớ thông tin hệ viền của bạn rất ấn tượng. Hãy xem lại vài câu sai để đạt điểm tối đa nhé.", icon: "fa-stethoscope", color: "text-blue-600 bg-blue-50 border-blue-200" };
+                if (percent >= 0.5) return { title: "Cần Củng Cố Trí Nhớ!", text: "Kiến thức về các cấu trúc sâu và chức năng hệ viền khá phức tạp. Hãy ôn lại bài một chút nhé!", icon: "fa-book-medical", color: "text-orange-500 bg-orange-50 border-orange-200" };
+                return { title: "Hệ Viền Đang Ngủ Đông!", text: "Đừng nản chí! Trí nhớ cần thời gian để củng cố. Hãy xem lại phần giải thích và làm lại bài nhé!", icon: "fa-notes-medical", color: "text-red-500 bg-red-50 border-red-200" };
+            };
+
+            if (appState === 'intro') {
+                return (
+                    <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-4">
+                        <div className="max-w-2xl w-full bg-white rounded-3xl shadow-2xl overflow-hidden border border-slate-100">
+                            <div className="bg-amber-600 p-10 flex flex-col items-center text-white text-center">
+                                <div className="bg-white/20 p-5 rounded-full mb-5 shadow-inner"><i className="fa-solid fa-brain text-5xl text-white"></i></div>
+                                <h1 className="text-3xl md:text-4xl font-extrabold uppercase tracking-tight mb-2">Giải Phẫu Hệ Viền</h1>
+                                <p className="text-amber-100 text-lg font-medium opacity-90 tracking-wide">TÀI LIỆU ĐƯỢC BIÊN SOẠN BỞI TEAMDRCAT</p>
+                            </div>
+                            <div className="p-10">
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
+                                    <div className="flex items-center gap-4 bg-slate-50 p-5 rounded-2xl border border-slate-200 shadow-sm">
+                                        <div className="bg-amber-100 p-3 rounded-xl text-amber-600"><i className="fa-solid fa-list-check text-2xl"></i></div>
+                                        <div><p className="text-xs text-slate-500 font-bold uppercase">Tổng câu hỏi</p><p className="text-2xl font-black text-slate-800">{questions.length}</p></div>
+                                    </div>
+                                    <div className="flex items-center gap-4 bg-slate-50 p-5 rounded-2xl border border-slate-200 shadow-sm">
+                                        <div className="bg-orange-100 p-3 rounded-xl text-orange-600"><i className="fa-regular fa-clock text-2xl"></i></div>
+                                        <div><p className="text-xs text-slate-500 font-bold uppercase">Thời gian</p><p className="text-2xl font-black text-slate-800">90 Phút</p></div>
+                                    </div>
+                                </div>
+                                <div className="bg-amber-50 rounded-2xl p-6 mb-10 border border-amber-200 flex items-start gap-4 text-amber-800">
+                                    <i className="fa-solid fa-circle-exclamation shrink-0 mt-1 text-xl"></i>
+                                    <div className="text-sm leading-relaxed">
+                                        <p className="font-bold mb-1">Hướng dẫn làm bài:</p>
+                                        <ul className="list-disc pl-5 space-y-1">
+                                            <li>Kết quả đúng/sai sẽ hiển thị <strong className="text-amber-900">ngay lập tức</strong> khi chọn.</li>
+                                            <li>Khi đã chọn, bạn <strong className="text-amber-900">không thể thay đổi</strong> đáp án của câu đó.</li>
+                                            <li>Sử dụng nút <strong className="text-amber-900">Đánh dấu cờ</strong> để lưu lại những câu khó.</li>
+                                        </ul>
+                                    </div>
+                                </div>
+                                <button onClick={startQuiz} className="w-full bg-amber-600 hover:bg-amber-700 text-white text-xl font-bold py-5 rounded-2xl transition-all shadow-lg hover:shadow-amber-600/40 flex items-center justify-center gap-3 uppercase tracking-wide">
+                                    <i className="fa-solid fa-play text-xl"></i> Bắt đầu làm bài
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                );
+            }
+
+            const currentQ = questions[currentIndex];
+            const hasAnsweredCurrent = !!answers[currentIndex];
+            const msg = getEncouragement();
+
+            return (
+                <div className="min-h-screen bg-slate-50 flex flex-col md:flex-row">
+                    {showMatrix && <div className="fixed inset-0 bg-slate-900/60 z-20 md:hidden backdrop-blur-sm" onClick={() => setShowMatrix(false)}></div>}
+                    
+                    <aside className={`fixed md:sticky top-0 right-0 h-screen w-[360px] md:w-[450px] bg-white border-l border-slate-200 z-30 flex flex-col transition-transform duration-300 ${showMatrix ? 'translate-x-0' : 'translate-x-full md:translate-x-0'} md:order-2 shadow-2xl md:shadow-none`}>
+                        <div className="p-6 border-b flex justify-between items-center bg-white sticky top-0">
+                            <h2 className="font-black text-slate-800 flex items-center gap-2 uppercase tracking-tighter text-lg"><i className="fa-solid fa-book-open text-xl text-amber-600"></i> Danh sách câu hỏi</h2>
+                            <button className="md:hidden text-slate-400 p-2 bg-slate-100 rounded-full hover:bg-slate-200 transition-colors" onClick={() => setShowMatrix(false)}><i className="fa-solid fa-xmark text-xl"></i></button>
+                        </div>
+                        <div className="flex-1 overflow-y-auto p-6 custom-scrollbar grid grid-cols-6 gap-3 content-start">
+                            {questions.map((q, i) => {
+                                let style = "bg-slate-50 text-slate-400 border-slate-200";
+                                if (!!answers[i]) style = answers[i] === questions[i].answer ? "bg-emerald-100 text-emerald-700 border-emerald-300" : "bg-red-100 text-red-700 border-red-300";
+                                if (currentIndex === i && appState !== 'review') style += " ring-2 ring-amber-500 ring-offset-2";
+                                if (flagged.has(i)) style += " !border-orange-400 !bg-orange-50 text-orange-600";
+                                return (
+                                    <button key={i} onClick={() => { if (appState === 'review') { document.getElementById(`review-q-${i}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); } else { setCurrentIndex(i); } if(window.innerWidth < 768) setShowMatrix(false); }} className={`h-12 w-full rounded-xl text-sm font-extrabold border-2 transition-all relative flex items-center justify-center hover:brightness-95 ${style}`}>
+                                        {i + 1}
+                                        {flagged.has(i) && <div className="absolute -top-1.5 -right-1.5 w-3.5 h-3.5 bg-orange-500 rounded-full border-2 border-white shadow-sm"></div>}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                        <div className="p-6 border-t bg-slate-50">
+                            {appState === 'quiz' ? (
+                                <button onClick={() => setAppState('result')} className="w-full bg-amber-700 text-white font-bold py-4 rounded-xl shadow-lg flex items-center justify-center gap-2 uppercase tracking-wider hover:bg-amber-800 transition-colors"><i className="fa-solid fa-paper-plane text-lg"></i> Nộp bài</button>
+                            ) : appState === 'review' ? (
+                                <button onClick={() => setAppState('result')} className="w-full bg-amber-700 text-white font-bold py-4 rounded-xl shadow-lg flex items-center justify-center gap-2 uppercase tracking-wider hover:bg-amber-800 transition-colors"><i className="fa-solid fa-arrow-left text-lg"></i> Về bảng điểm</button>
+                            ) : (
+                                <button onClick={restartQuiz} className="w-full bg-amber-600 text-white font-bold py-4 rounded-xl flex items-center justify-center gap-2 hover:bg-amber-700 transition-colors"><i className="fa-solid fa-rotate-right text-lg"></i> Làm lại từ đầu</button>
+                            )}
+                        </div>
+                    </aside>
+
+                    <main className="flex-1 flex flex-col h-screen md:order-1 overflow-hidden">
+                        <header className="bg-white border-b px-6 py-4 flex items-center justify-between sticky top-0 z-10 shadow-sm">
+                            <div className="flex items-center gap-4">
+                                <div className="w-12 h-12 bg-amber-600 rounded-2xl flex items-center justify-center text-white shadow-lg shadow-amber-200"><i className="fa-solid fa-brain text-2xl"></i></div>
+                                <div className="hidden sm:block"><h1 className="text-sm font-black text-slate-800 uppercase tracking-tight">Hệ Viền</h1><p className="text-[11px] text-slate-500 font-bold uppercase tracking-widest">Tài liệu bởi TeamDrCat</p></div>
+                            </div>
+                            <div className="flex items-center gap-4">
+                                {appState === 'quiz' && (
+                                    <React.Fragment>
+                                        <div className={`px-5 py-2.5 rounded-2xl font-mono text-xl font-black border-2 flex items-center gap-2 ${timeRemaining < 300 ? 'bg-red-50 border-red-200 text-red-600 animate-pulse' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
+                                            <i className="fa-regular fa-clock text-xl"></i> {formatTime(timeRemaining)}
+                                        </div>
+                                        <button onClick={togglePause} className="p-3 bg-slate-100 rounded-2xl hover:bg-slate-200 transition-colors text-amber-600">
+                                            {isPaused ? <i className="fa-solid fa-play text-xl"></i> : <i className="fa-solid fa-pause text-xl"></i>}
+                                        </button>
+                                    </React.Fragment>
+                                )}
+                                {appState === 'review' && <div className="px-5 py-2.5 rounded-2xl font-bold bg-orange-100 text-orange-700 flex items-center gap-2"><i className="fa-solid fa-eye text-lg"></i> <span className="hidden sm:inline">Chế độ xem lại</span></div>}
+                                <button className="md:hidden bg-slate-100 text-amber-600 px-4 py-3 font-bold rounded-2xl flex items-center gap-2" onClick={() => setShowMatrix(true)}><i className="fa-solid fa-bars text-lg"></i></button>
+                            </div>
+                        </header>
+
+                        <div ref={scrollContainerRef} className="flex-1 overflow-y-auto p-4 md:p-8 custom-scrollbar">
+                            <div className="max-w-4xl mx-auto w-full pb-8">
+                                {isPaused ? (
+                                    <div className="bg-white rounded-3xl p-16 text-center shadow-xl border border-slate-100 animate-in fade-in zoom-in duration-300 mt-10">
+                                        <div className="w-24 h-24 bg-amber-50 text-amber-600 rounded-full flex items-center justify-center mx-auto mb-8"><i className="fa-solid fa-pause text-5xl"></i></div>
+                                        <h2 className="text-3xl font-black text-slate-800 mb-4">Bài thi đang tạm dừng</h2>
+                                        <button onClick={togglePause} className="bg-amber-600 text-white px-12 py-4 rounded-2xl font-bold text-xl shadow-lg shadow-amber-200 hover:bg-amber-700 transition-all">Tiếp tục ngay</button>
+                                    </div>
+                                ) : appState === 'result' ? (
+                                    <div className="space-y-8 animate-in slide-in-from-bottom-8 duration-500 mt-4">
+                                        <div className="bg-white p-10 md:p-12 rounded-[2rem] text-center shadow-xl border border-slate-100 relative overflow-hidden">
+                                            <div className="absolute top-0 left-0 w-full h-2 bg-emerald-500"></div>
+                                            <div className="w-24 h-24 bg-emerald-500 text-white rounded-full flex items-center justify-center text-5xl mx-auto mb-6 shadow-lg border-4 border-emerald-50"><i className="fa-solid fa-shield-halved text-4xl"></i></div>
+                                            <h2 className="text-3xl font-black text-slate-800 mb-6">Hoàn thành bài test!</h2>
+                                            {msg && <div className={`p-6 rounded-2xl border mb-8 flex flex-col items-center gap-2 ${msg.color}`}><i className={`fa-solid ${msg.icon} text-4xl mb-1 opacity-80`}></i><h3 className="text-xl font-black uppercase tracking-wide">{msg.title}</h3><p className="text-base font-medium opacity-90 max-w-lg">{msg.text}</p></div>}
+                                            <div className="flex flex-col items-center gap-1 mb-8"><div className="flex items-baseline gap-2"><span className="text-7xl font-black text-slate-900 tracking-tighter">{calculateScore()}</span><span className="text-2xl font-bold text-slate-300">/ {questions.length}</span></div><p className="text-slate-400 font-bold uppercase tracking-widest text-xs">Điểm số của bạn</p></div>
+                                            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-10">
+                                                <div className="bg-emerald-50 p-3 rounded-xl border border-emerald-100"><p className="text-[10px] font-black text-emerald-600 uppercase mb-1">Đúng</p><p className="text-xl font-black text-emerald-700">{calculateScore()}</p></div>
+                                                <div className="bg-red-50 p-3 rounded-xl border border-red-100"><p className="text-[10px] font-black text-red-600 uppercase mb-1">Sai</p><p className="text-xl font-black text-red-700">{Object.keys(answers).length - calculateScore()}</p></div>
+                                                <div className="bg-slate-50 p-3 rounded-xl border border-slate-200"><p className="text-[10px] font-black text-slate-500 uppercase mb-1">Bỏ qua</p><p className="text-xl font-black text-slate-600">{questions.length - Object.keys(answers).length}</p></div>
+                                                <div className="bg-amber-50 p-3 rounded-xl border border-amber-100"><p className="text-[10px] font-black text-amber-600 uppercase mb-1">Cờ</p><p className="text-xl font-black text-amber-700">{flagged.size}</p></div>
+                                            </div>
+                                            <button onClick={restartQuiz} className="w-full bg-slate-900 hover:bg-slate-800 text-white text-lg font-bold py-4 rounded-xl flex items-center justify-center gap-2 transition-all shadow-lg hover:shadow-slate-500/30 uppercase tracking-wide mb-3"><i className="fa-solid fa-rotate-right text-xl"></i> Làm lại bài test</button>
+                                            <button onClick={() => { setAppState('review'); setCurrentIndex(0); }} className="w-full bg-amber-100 hover:bg-amber-200 text-amber-700 text-lg font-bold py-4 rounded-xl flex items-center justify-center gap-2 transition-all uppercase tracking-wide"><i className="fa-solid fa-eye text-xl"></i> Xem lại bài làm</button>
+                                        </div>
+                                    </div>
+                                ) : appState === 'review' ? (
+                                    <div className="space-y-6 animate-in fade-in duration-300">
+                                        <div className="bg-orange-50 p-4 rounded-2xl border border-orange-200 flex items-center justify-between shadow-sm sticky top-0 z-20"><h2 className="text-lg font-black text-orange-800 uppercase tracking-tight"><i className="fa-solid fa-list-check mr-2"></i> Danh sách tất cả câu hỏi</h2></div>
+                                        {questions.length > 0 ? questions.map((q, index) => {
+                                            const isSelected = !!answers[index];
+                                            const isCorrect = answers[index] === q.answer;
+                                            return (
+                                                <div key={index} id={`review-q-${index}`} className={`bg-white rounded-[1.5rem] shadow-sm border-2 p-6 md:p-8 relative overflow-hidden ${isSelected ? (isCorrect ? 'border-emerald-200' : 'border-red-200') : 'border-slate-200'}`}>
+                                                    <div className="flex justify-between items-center mb-6">
+                                                        <div className="flex items-center gap-3">
+                                                            <span className={`px-4 py-1.5 rounded-lg text-xs font-black uppercase tracking-widest text-white shadow-sm ${isSelected ? (isCorrect ? 'bg-emerald-500' : 'bg-red-500') : 'bg-slate-400'}`}>Câu {q.id}</span>
+                                                            {isSelected ? (isCorrect ? <span className="text-emerald-600 font-bold text-sm"><i className="fa-solid fa-check mr-1"></i>Đúng</span> : <span className="text-red-600 font-bold text-sm"><i className="fa-solid fa-xmark mr-1"></i>Sai</span>) : <span className="text-slate-500 font-bold text-sm"><i className="fa-solid fa-minus mr-1"></i>Chưa trả lời</span>}
+                                                        </div>
+                                                    </div>
+                                                    <h3 className="text-lg md:text-xl font-bold text-slate-800 leading-snug mb-6 whitespace-pre-wrap">{q.question}</h3>
+                                                    <div className="grid gap-3 mb-6">
+                                                        {['A', 'B', 'C', 'D', 'E'].map(key => {
+                                                            const label = q.options[key];
+                                                            if (!label) return null;
+                                                            const isUserChoice = answers[index] === key;
+                                                            const isCorrectOption = q.answer === key;
+                                                            let stateStyle = "border-slate-200 bg-slate-50 text-slate-500 opacity-70 grayscale";
+                                                            if (isCorrectOption) stateStyle = "bg-emerald-50 border-emerald-500 text-emerald-800 shadow-sm ring-1 ring-emerald-500";
+                                                            else if (isUserChoice) stateStyle = "bg-red-50 border-red-500 text-red-800 shadow-sm";
+                                                            return (
+                                                                <div key={key} className={`w-full p-4 rounded-xl border-2 text-left flex items-center gap-4 relative ${stateStyle}`}>
+                                                                    <span className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-base shrink-0 ${isCorrectOption ? 'bg-emerald-500 text-white border-emerald-500' : isUserChoice ? 'bg-red-500 text-white border-red-500' : 'bg-white text-slate-500 border-2 border-slate-200'}`}>{key}</span>
+                                                                    <span className="text-base font-medium leading-normal flex-1 pr-8">{label}</span>
+                                                                    {isCorrectOption && <i className="fa-solid fa-circle-check text-2xl text-emerald-500 absolute right-4 top-1/2 -translate-y-1/2"></i>}
+                                                                    {isUserChoice && !isCorrectOption && <i className="fa-solid fa-circle-xmark text-2xl text-red-500 absolute right-4 top-1/2 -translate-y-1/2"></i>}
+                                                                </div>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                    
+                                                    {/* Hiển thị Giải thích nếu có */}
+                                                    {q.explanation && (
+                                                        <div className="p-5 bg-amber-50 border border-amber-200 rounded-xl text-sm text-amber-900 leading-relaxed shadow-inner">
+                                                            <strong><i className="fa-solid fa-lightbulb text-amber-600 mr-2 text-lg"></i> Giải thích: </strong>
+                                                            <span className="whitespace-pre-wrap block mt-2 opacity-90">{q.explanation}</span>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            );
+                                        }) : (
+                                            <div className="bg-red-50 text-red-600 p-8 rounded-2xl text-center border-2 border-red-200">
+                                                <i className="fa-solid fa-triangle-exclamation text-4xl mb-3"></i>
+                                                <h3 className="text-xl font-bold">Chưa có dữ liệu câu hỏi</h3>
+                                                <p className="mt-2 text-sm font-medium">Bạn chưa dán nội dung câu hỏi, hoặc định dạng không đúng.</p>
+                                            </div>
+                                        )}
+                                    </div>
+                                ) : (
+                                    <div className="space-y-4">
+                                        {questions.length > 0 ? (
+                                            <div className="bg-white rounded-[1.5rem] shadow-sm border border-slate-200 p-6 md:p-8 relative overflow-hidden">
+                                                <div className="flex justify-between items-center mb-6">
+                                                    <div className="flex items-center gap-2">
+                                                        <span className="bg-amber-600 text-white px-4 py-1.5 rounded-lg text-xs font-black uppercase tracking-widest shadow-sm">Câu {currentQ?.id}</span>
+                                                        <span className="text-slate-400 font-bold text-xs tracking-widest uppercase">/ {questions.length}</span>
+                                                    </div>
+                                                    <button onClick={toggleFlag} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border ${flagged.has(currentIndex) ? 'bg-orange-50 border-orange-400 text-orange-600' : 'bg-white border-slate-200 text-slate-400 hover:text-slate-600'}`}><i className="fa-solid fa-flag text-sm"></i><span className="hidden sm:inline">Đánh dấu</span></button>
+                                                </div>
+                                                <h3 className="text-lg md:text-xl font-bold text-slate-800 leading-snug mb-6 whitespace-pre-wrap">{currentQ?.question}</h3>
+                                                <div className="grid gap-3">
+                                                    {['A', 'B', 'C', 'D', 'E'].map(key => {
+                                                        const label = currentQ?.options[key];
+                                                        if (!label) return null;
+                                                        const isSelected = answers[currentIndex] === key;
+                                                        const isCorrect = currentQ.answer === key;
+                                                        const showAnswerState = hasAnsweredCurrent;
+                                                        let stateStyle = "border-slate-200 bg-white hover:border-amber-300 hover:bg-amber-50/50";
+                                                        if (showAnswerState) {
+                                                            if (isCorrect) stateStyle = "bg-emerald-50 border-emerald-500 text-emerald-800 shadow-sm";
+                                                            else if (isSelected) stateStyle = "bg-red-50 border-red-500 text-red-800 shadow-sm";
+                                                            else stateStyle = "opacity-50 border-slate-100 bg-slate-50 grayscale";
+                                                        }
+                                                        return (
+                                                            <button key={key} onClick={() => handleSelectAnswer(key)} disabled={showAnswerState} className={`group w-full p-4 rounded-xl border-2 text-left flex items-center gap-4 option-transition relative ${stateStyle}`}>
+                                                                <span className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-base shrink-0 transition-all ${showAnswerState ? (isCorrect ? 'bg-emerald-500 text-white border-emerald-500' : isSelected ? 'bg-red-500 text-white border-red-500' : 'bg-slate-200 text-slate-400 border-slate-200') : 'bg-white text-slate-500 border-2 border-slate-200 group-hover:bg-amber-600 group-hover:text-white group-hover:border-amber-600'}`}>{key}</span>
+                                                                <span className="text-base font-medium leading-normal flex-1 pr-8">{label}</span>
+                                                                {showAnswerState && isCorrect && <i className="fa-solid fa-circle-check text-2xl text-emerald-500 absolute right-4 top-1/2 -translate-y-1/2"></i>}
+                                                                {showAnswerState && isSelected && !isCorrect && <i className="fa-solid fa-circle-xmark text-2xl text-red-500 absolute right-4 top-1/2 -translate-y-1/2"></i>}
+                                                            </button>
+                                                        );
+                                                    })}
+                                                </div>
+                                            </div>
+                                        ) : (
+                                            <div className="bg-red-50 text-red-600 p-8 rounded-2xl text-center border-2 border-red-200 mt-10">
+                                                <i className="fa-solid fa-triangle-exclamation text-4xl mb-3"></i>
+                                                <h3 className="text-xl font-bold">Chưa có dữ liệu câu hỏi</h3>
+                                                <p className="mt-2 text-sm font-medium">Đang nạp dữ liệu. Vui lòng kiểm tra mã nguồn (index.html) xem biến <b>rawQuizData</b> đã được nạp chưa.</p>
+                                            </div>
+                                        )}
+
+                                        {questions.length > 0 && (
+                                            <div className="flex items-center justify-between gap-4 pt-4 pb-20 md:pb-4">
+                                                <button onClick={() => setCurrentIndex(p => Math.max(0, p - 1))} disabled={currentIndex === 0} className="flex-1 bg-white border border-slate-200 px-6 py-3.5 rounded-xl font-bold text-slate-500 hover:text-slate-800 disabled:opacity-0 transition-all flex items-center justify-center gap-2 uppercase tracking-wide text-xs"><i className="fa-solid fa-chevron-left text-sm"></i> <span className="hidden sm:inline">Câu trước</span></button>
+                                                <button onClick={() => setCurrentIndex(p => Math.min(questions.length - 1, p + 1))} disabled={currentIndex === questions.length - 1} className="flex-1 bg-white border border-slate-200 px-6 py-3.5 rounded-xl font-bold text-slate-800 hover:bg-slate-50 hover:border-slate-300 transition-all shadow-sm flex items-center justify-center gap-2 uppercase tracking-wide text-xs"><span className="hidden sm:inline">Câu tiếp</span> <i className="fa-solid fa-chevron-right text-sm"></i></button>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    </main>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+    
+    <!-- NƠI DÁN DỮ LIỆU ĐƯỢC ĐẶT XUỐNG DƯỚI CÙNG -->
+    <script type="text/template" id="quizData">
+CÂU HỎI TRẮC NGHIỆM GIẢI PHẪU HỆ VIỀN
+TEAMDRCAT
+Tài liệu được biên soạn dựa trên kiến thức chuẩn Y HÀ NỘI
+
+Câu 1: Hệ viền là một hệ thống các cấu trúc thần kinh
+tham gia chủ yếu vào chức năng nào sau đây?
+A. Điều khiển các vận động tinh vi của bàn tay.
+B. Xử lý thông tin thị giác và thính giác cơ bản.
+C. Thu nhận, xử lý thông tin và phát xuất các đáp ứng
+hành vi và cảm xúc.
+D. Duy trì thăng bằng và phối hợp vận động.
+Đáp án: C
+Giải thích: Theo định nghĩa, hệ viền tham gia vào việc
+thu nhận, xử lý thông tin từ môi trường và phát xuất các đáp ứng hành vi và cảm
+xúc, đặc biệt là các hành vi sống còn như tình dục, ăn uống, chống đỡ hay bỏ chạy.
+Nó cũng đóng vai trò thiết yếu trong việc hình thành trí nhớ. Các lựa chọn khác
+liên quan đến chức năng của vỏ não vận động (A), vỏ não cảm giác sơ cấp (B), và
+tiểu não (D).
+Câu 2: Vòng đai ngoài của thùy viền còn được gọi là
+gì?
+A. Cấu tạo hải mã 
+B. Hồi viền 
+C. Vùng vách 
+D. Phức hợp nhân hạnh nhân 
+Đáp án: B
+Giải thích: Thùy viền được mô tả gồm hai vành đai:
+vòng đai ngoài hay hồi viền và vòng đai trong hay cấu tạo hải mã.
+Câu 3: Theo thứ tự từ trước ra sau, hồi viền bao gồm
+ba phần chính nào?
+A. Hồi đai, hồi cạnh hải mã, diện dưới chai.
+B. Diện dưới chai, hồi đai, hồi cạnh hải mã.
+C. Hồi cạnh hải mã, diện dưới chai, hồi đai.
+D. Diện dưới chai, hồi cạnh tận cùng, hồi đai.
+Đáp án: B
+Giải thích: Hồi viền là một cấu trúc hình chữ C bao
+quanh thể chai. Theo trình tự từ trước ra sau, nó bao gồm diện dưới chai, hồi
+đai và hồi cạnh hải mã.
+Câu 4: Hồi đai được ngăn cách với các thùy trán và đỉnh
+bởi rãnh nào?
+A. Rãnh thể chai.
+B. Rãnh bên phụ.
+C. Rãnh đai.
+D. Rãnh hải mã.
+Đáp án: C
+Giải thích: Hồi đai chạy ôm quanh lưng thể chai. Nó được
+ngăn với thể chai ở phía dưới bởi rãnh thể chai và được ngăn với các thùy trán
+và đỉnh ở phía trên bởi rãnh đai.
+Câu 5: Cấu trúc nào nối tiếp giữa phần sau của hồi đai
+và hồi cạnh hải mã?
+A. Móc 
+B. Eo hồi đai 
+C. Bậc 
+D. Hồi lưỡi 
+Đáp án: B
+Giải thích: Khi chạy về phía sau đến ngang mức lồi thể
+chai, hồi đai thu hẹp lại thành một cấu trúc gọi là eo hồi đai. Eo hồi đai sau
+đó liên tiếp với hồi cạnh hải mã ở mặt dưới.
+Câu 6: Hồi cạnh hải mã nằm ở đâu?
+A. Mặt trên-ngoài của thùy thái dương.
+B. Mặt dưới đại não, trong thùy thái dương.
+C. Sâu trong rãnh bên.
+D. Mặt trong của thùy chẩm.
+Đáp án: B
+Giải thích: Hồi cạnh hải mã nằm ở mặt dưới đại não,
+thuộc thùy thái dương. Nó được ngăn cách với hồi chẩm-thái dương trong bởi rãnh
+bên phụ.
+Câu 7: Móc là phần đầu trước của cấu trúc nào quặt ra
+sau?
+A. Hồi đai.
+B. Hồi răng.
+C. Hồi cạnh hải mã.
+D. Hải mã.
+Đáp án: C
+Giải thích: Đầu trước của hồi cạnh hải mã quặt ngược
+ra sau để tạo thành một cấu trúc hình móc câu gọi là móc. Vùng vỏ của móc thuộc
+vỏ não khứu giác và nó vây quanh các nhân của thể hạnh nhân nằm bên dưới.
+Câu 8: Phần của hồi cạnh hải mã tiếp giáp với rãnh hải
+mã và được coi như nền của hải mã được gọi là gì?
+A. Diện nội khứu .
+B. Hồi răng .
+C. Bậc.
+D. Tua hải mã.
+Đáp án: C
+Giải thích: Bậc là phần của hồi cạnh hải mã nằm ngay cạnh
+rãnh hải mã, đóng vai trò như một cấu trúc nền cho hải mã (sừng Amon) nằm ở
+trên trong. Nó là một vùng chuyển tiếp quan trọng và là nguồn chính của các sợi
+đi ra khỏi cấu tạo hải mã.
+Câu 9: Diện nội khứu nằm ở đâu và có vai trò gì trong
+cấu tạo hải mã?
+A. Nằm ở phần sau hồi cạnh hải mã, có vai trò xử lý thị
+giác.
+B. Nằm ở đầu trước hồi cạnh hải mã, là cổng vào chính
+cho thông tin tới cấu tạo hải mã.
+C. Nằm trên lưng thể chai, là một cấu trúc tàn tích.
+D. Nằm sâu trong nhân hạnh nhân, xử lý cảm xúc sợ hãi.
+Đáp án: B
+Giải thích: Diện nội khứu (diện 28 Brodmann) nằm ở đầu
+trước của hồi cạnh hải mã. Chức năng quan trọng nhất của nó là đóng vai trò như
+một trạm chuyển tiếp chính, nhận thông tin từ nhiều vùng vỏ não khác và truyền
+chúng vào cấu tạo hải mã, chủ yếu qua đường xuyên.
+Câu 10: Hồi đai và hồi cạnh hải mã được gọi chung là
+gì?
+A. Hồi vòm.
+B. Hồi viền.
+C. Hồi thái dương trên.
+D. Hồi trán trong.
+Đáp án: A
+Giải thích: "Các hồi đai và cạnh hải mã được gọi
+chung là hồi vòm". Hồi viền là một thuật ngữ rộng hơn, bao gồm cả hồi vòm
+và diện dưới chai.
+Câu 11: Vùng vách được tạo thành bởi hai cấu trúc nào?
+A. Hồi đai và eo hồi đai.
+B. Móc và bậc.
+C. Diện dưới chai và hồi cạnh tận cùng.
+D. Hồi răng và hải mã.
+Đáp án: C
+Giải thích: Diện dưới chai và hồi cạnh tận cùng nằm ở
+mặt trong đại não, ngay dưới mỏ thể chai. Hai diện này được gọi chung là vùng
+(diện) vách, nơi chứa các nhân vách quan trọng của hệ viền.
+Câu 12: Cấu tạo hải mã (vòng đai trong thùy viền)
+KHÔNG bao gồm thành phần nào sau đây?
+A. Hải mã.
+B. Hồi răng.
+C. Bậc.
+D. Nhân cạp.
+Đáp án: D
+Giải thích: Cấu tạo hải mã là một tập hợp cấu trúc bao
+gồm hải mã (hay sừng Amon), hồi răng, bậc và diện nội khứu. Nhân cạp là một phần
+của nhân nền, mặc dù có kết nối chặt chẽ với hệ viền nhưng không phải là thành
+phần của cấu tạo hải mã.
+Câu 13: Hải mã đích thực nằm bị vùi sâu ở đâu?
+A. Sàn sừng trán não thất bên.
+B. Trần não thất ba.
+C. Sàn sừng thái dương não thất bên.
+D. Thành bên não thất tư.
+Đáp án: C
+Giải thích: Hải mã là một vùng vỏ não cổ bị cuộn vào
+trong và nằm bị vùi sâu ở sàn của sừng thái dương của não thất bên.
+Câu 14: Hồi răng nằm ở vị trí nào so với hải mã và hồi
+cạnh hải mã?
+A. Nằm trên hải mã và trong hồi cạnh hải mã.
+B. Nằm giữa hải mã và hồi cạnh hải mã.
+C. Nằm ngoài hồi cạnh hải mã.
+D. Nằm sau hải mã.
+Đáp án: B
+Giải thích: Hồi răng là một dải chất xám nằm kẹp giữa
+hải mã (ở trên trong) và hồi cạnh hải mã (ở dưới ngoài). Nó được ngăn cách với
+hồi cạnh hải mã bởi rãnh hải mã.
+Câu 15: Bề mặt hướng về não thất của hải mã được phủ bằng
+một lớp chất trắng gọi là gì?
+A. Vòm 
+B. Dải xám 
+C. Ổ 
+D. Bó đai 
+Đáp án: C
+Giải thích: Bề mặt não thất của hải mã được phủ bởi một
+lớp sợi chất trắng mỏng được gọi là ổ. Các sợi từ ổ sẽ tập hợp lại để tạo thành
+tua hải mã.
+Câu 16: Dải xám là một lá chất xám mỏng chạy sát vào mặt
+nào của thể chai?
+A. Mặt dưới (bụng).
+B. Mặt trên (lưng).
+C. Mặt trước (gối).
+D. Mặt sau (lồi).
+Đáp án: B
+Giải thích: Dải xám là một cấu trúc tàn tích, được xem
+như phần kéo dài của hồi dải. Nó là một lá chất xám rất mỏng chạy vòng lên
+trên, bám sát vào mặt lưng (mặt trên) của thể chai.
+Câu 17: Hồi dải và dải xám được xem như tàn tích của cấu
+trúc nối hải mã với vùng nào?
+A. Vùng hạ đồi.
+B. Thể hạnh nhân.
+C. Vùng vách.
+D. Đồi thị.
+Đáp án: C
+Giải thích: Về mặt phát sinh chủng loại, hồi dải và dải
+xám được coi là phần còn lại của một cấu trúc hải mã lớn hơn ở các loài động vật
+bậc thấp, có chức năng nối hải mã với vùng vách.
+Câu 18: Một bệnh nhân sau đột quỵ có biểu hiện dễ giận
+dữ bất thường. Hình ảnh MRI cho thấy một ổ nhồi máu nhỏ. Dựa trên chức năng đã
+biết, tổn thương có khả năng nằm ở vùng nào nhất?
+A. Hồi cạnh hải mã.
+B. Vùng vách.
+C. Hồi lưỡi.
+D. Eo hồi đai.
+Đáp án: B
+Giải thích: Các quan sát trên người cho thấy những bệnh
+nhân bị nhồi máu ở vùng vách có xu hướng dễ giận dữ. Ngược lại, kích thích vào
+vùng này lại gây cảm giác dễ chịu. Do đó, vùng vách là vị trí tổn thương có khả
+năng cao nhất gây ra triệu chứng này.
+Câu 19: Trong thùy thái dương, thể hạnh nhân có vị trí
+như thế nào so với hải mã?
+A. Nằm phía sau hải mã.
+B. Nằm phía trên hải mã.
+C. Nằm phía trước và hơi trong so với đầu trước của hải
+mã.
+D. Nằm phía dưới hải mã.
+Đáp án: C
+Giải thích: Phức hợp nhân hạnh nhân nằm ở phía
+sau-trong cực thái dương, ngay phía trước đầu trước của hải mã và sừng thái
+dương của não thất bên.
+Câu 20: Toàn bộ thùy viền được mô tả là một vùng não
+bao quanh cấu trúc trung tâm nào?
+A. Tiểu não.
+B. Thân não.
+C. Gian não.
+D. Thể chai.
+Đáp án: C
+Giải thích: Định nghĩa kinh điển mô tả thùy viền là
+vùng não bao quanh gian não, nằm giữa gian não và phần còn lại của đại não.
+Hình dạng chữ C của nó chính là do sự phát triển uốn cong quanh gian não.
+ 
+Phần II: Cấu tạo Hải mã và Vòng Papez 
+Câu 21: Cấu trúc nào trong cấu tạo hải mã có lớp tế
+bào chính là lớp tế bào hạt, thay vì tế bào tháp?
+A. Hải mã đích thực (vùng CA1-CA3).
+B. Hồi răng 
+C. Bậc 
+D. Diện nội khứu 
+Đáp án: B
+Giải thích: Trong khi hải mã đích thực (các vùng CA)
+có cấu trúc 3 lớp với lớp tế bào chính là tế bào tháp, thì hồi răng cũng có cấu
+trúc 3 lớp nhưng lớp tế bào chính được thay bằng lớp tế bào hạt. Các sợi trục của
+tế bào hạt tạo thành các sợi rêu.
+Câu 22: "Đường xuyên" là đường dẫn truyền thần
+kinh chính xuất phát từ đâu và tận cùng chủ yếu ở đâu?
+A. Từ CA3 tới CA1.
+B. Từ hồi răng tới CA3.
+C. Từ diện nội khứu tới hồi răng.
+D. Từ bậc tới thể vú.
+Đáp án: C
+Giải thích: Đường xuyên là một bó sợi trục lớn và quan
+trọng, xuất phát từ các tế bào ở lớp II của diện nội khứu và phóng chiếu tới tận
+cùng chủ yếu ở các tế bào hạt của hồi răng. Đây là chặng đầu tiên trong vòng tiếp
+nối nội tại của cấu tạo hải mã.
+Câu 23: Trong vòng tiếp nối nội tại của cấu tạo hải
+mã, các sợi rêu kết nối hai cấu trúc nào?
+A. Diện nội khứu và Hồi răng.
+B. Hồi răng và vùng CA3 của hải mã.
+C. Vùng CA3 và vùng CA1 của hải mã.
+D. Vùng CA1 và Bậc.
+Đáp án: B
+Giải thích: Các sợi rêu là sợi trục của các tế bào hạt
+ở hồi răng. Chúng tạo synap với các tế bào tháp ở vùng CA3 của hải mã. Đây là
+chặng thứ hai của vòng tiếp nối nội tại.
+Câu 24: Các nhánh bên Schaffer là các sợi trục của tế
+bào nào và kết nối đến đâu?
+A. Tế bào hạt của hồi răng, kết nối đến CA3.
+B. Tế bào tháp của CA3, kết nối đến CA1.
+C. Tế bào tháp của CA1, kết nối đến bậc.
+D. Tế bào của diện nội khứu, kết nối đến hồi răng.
+Đáp án: B
+Giải thích: Các nhánh bên Schaffer là các nhánh sợi trục
+của các tế bào tháp ở vùng CA3. Chúng đi tới và tạo synap với các tế bào tháp ở
+vùng CA1. Đây là chặng thứ ba của vòng tiếp nối nội tại.
+Câu 25: Chặng cuối cùng trong vòng tiếp nối nội tại của
+cấu tạo hải mã là kết nối từ đâu đến đâu?
+A. CA3 -> CA1.
+B. Hồi răng -> CA3.
+C. CA1 -> Bậc 
+D. Bậc -> Vòm 
+Đáp án: C
+Giải thích: Sau khi thông tin được xử lý từ CA3 đến
+CA1, các sợi trục từ các tế bào tháp của CA1 sẽ phóng chiếu tới bậc. Đây là chặng
+thứ tư và là chặng cuối của vòng tiếp nối nội tại, trước khi thông tin được gửi
+ra khỏi cấu tạo hải mã.
+Câu 26: Trình tự đúng của dòng thông tin trong vòng 3
+synap của cấu tạo hải mã là:
+A. Diện nội khứu → CA3 → Hồi răng → CA1.
+B. Diện nội khứu → Hồi răng → CA3 → CA1.
+C. Hồi răng → Diện nội khứu → CA1 → CA3.
+D. Bậc → CA1 → CA3 → Hồi răng.
+Đáp án: B
+Giải thích: Trình tự kinh điển của vòng 3 synap là:
+(1) Đường xuyên từ diện nội khứu tới hồi răng; (2) Sợi rêu từ hồi răng tới CA3;
+(3) Nhánh bên Schaffer từ CA3 tới CA1.
+Câu 27: Các sợi trục từ hải mã và bậc đi ra khỏi cấu tạo
+hải mã, tập hợp lại thành cấu trúc nào đầu tiên?
+A. Trụ vòm 
+B. Cột vòm 
+C. Tua hải mã 
+D. Bó vú-đồi thị.
+Đáp án: C
+Giải thích: Các sợi trục từ các tế bào tháp của hải mã
+và bậc đầu tiên đi qua lớp chất trắng mỏng gọi là ổ, sau đó tập hợp lại ở bờ
+trong của hải mã để tạo thành một bó sợi rõ rệt gọi là tua hải mã.
+Câu 28: Tua hải mã chạy hướng ra sau và lên trên, trở
+thành cấu trúc gì khi đến dưới lồi thể chai?
+A. Thân vòm 
+B. Trụ vòm 
+C. Mép vòm 
+D. Cột vòm 
+Đáp án: B
+Giải thích: Tua hải mã tiếp tục chạy ra sau và cong
+lên trên. Khi đến vị trí dưới lồi của thể chai, nó được gọi là trụ vòm. Hai trụ
+vòm từ hai bán cầu sau đó sẽ hợp lại với nhau.
+Câu 29: Hai trụ vòm hợp lại với nhau ở đường giữa để tạo
+thành cấu trúc gì?
+A. Vách trong suốt.
+B. Mép trước.
+C. Thân vòm.
+D. Cột vòm.
+Đáp án: C
+Giải thích: Hai trụ vòm từ hai bên tiến vào đường giữa
+và hợp nhất với nhau để tạo thành thân vòm, một cấu trúc hình tam giác nằm ngay
+dưới thể chai.
+Câu 30: Ở phía trước, thân vòm tách thành hai cấu trúc
+đi xuống và ra ngoài, gọi là gì?
+A. Trụ vòm.
+B. Bó vú-đồi thị.
+C. Vân tận.
+D. Cột vòm.
+Đáp án: D
+Giải thích: Ở ngang mức lỗ gian não thất, góc trước của
+thân vòm tách ra thành hai cột vòm. Các cột vòm này đi xuống, qua vùng hạ đồi
+và phần lớn sẽ tận cùng ở thể vú.
+Câu 31: Vòng Papez, được mô tả lần đầu bởi James Papez
+năm 1937, là một vòng khép kín có vai trò quan trọng trong chức năng nào?
+A. Điều hòa giấc ngủ.
+B. Xử lý cảm xúc sợ hãi.
+C. Hình thành và củng cố trí nhớ mới.
+D. Kiểm soát vận động tự động.
+Đáp án: C
+Giải thích: Vòng Papez là một mạch thần kinh trung tâm
+cho việc củng cố trí nhớ tường thuật (sự kiện, sự việc). Sự toàn vẹn của vòng
+này ở ít nhất một bán cầu là cần thiết để có thể hình thành được các ký ức mới.
+Câu 32: Trong vòng Papez, thể vú nhận các sợi đến trực
+tiếp từ cấu trúc nào qua đường nào?
+A. Từ hải mã qua vòm.
+B. Từ hạnh nhân qua vân tận.
+C. Từ hồi đai qua bó đai.
+D. Từ nhân đồi thị trước qua bao trong.
+Đáp án: A
+Giải thích: Đây là một chặng kinh điển của vòng Papez.
+Các sợi từ cấu tạo hải mã (chủ yếu là bậc) đi trong vòm (tua hải mã -> trụ
+vòm -> thân vòm -> cột vòm) và tận cùng ở các nhân của thể vú.
+Câu 33: Sau khi nhận thông tin từ thể vú, các nhân đồi
+thị trước nhận tín hiệu qua bó sợi nào?
+A. Bó đai 
+B. Vòm 
+C. Bó vú-đồi thị 
+D. Vân tận 
+Đáp án: C
+Giải thích: Thể vú phóng chiếu các sợi trục của nó tới
+các nhân trước của đồi thị thông qua một bó sợi rõ rệt gọi là bó vú-đồi thị.
+Đây là một liên kết quan trọng trong vòng Papez.
+Câu 34: Từ nhân đồi thị trước, thông tin được truyền đến
+cấu trúc nào để tiếp tục vòng Papez?
+A. Hồi cạnh hải mã.
+B. Hồi đai.
+C. Thể hạnh nhân.
+D. Vùng vách.
+Đáp án: B
+Giải thích: Các nhân đồi thị trước có các đường phóng
+chiếu chính tới hồi đai. Từ hồi đai, thông tin sẽ được truyền trở lại hồi cạnh
+hải mã (và diện nội khứu) qua bó đai, qua đó khép kín vòng lặp.
+Câu 35: Trình tự nào sau đây mô tả đúng nhất một phần
+của vòng Papez?
+A. Thể vú → Vòm → Hải mã → Nhân đồi thị trước.
+B. Hải mã → Vòm → Thể vú → Bó vú-đồi thị → Nhân đồi thị
+trước.
+C. Nhân đồi thị trước → Hồi cạnh hải mã → Thể vú → Hải
+mã.
+D. Hạnh nhân → Vân tận → Thể vú → Hồi đai.
+Đáp án: B
+Giải thích: Đây là trình tự chính xác của các chặng
+trong vòng Papez: Cấu tạo hải mã phóng chiếu qua vòm tới thể vú. Thể vú phóng
+chiếu qua bó vú-đồi thị tới nhân đồi thị trước. Nhân đồi thị trước sau đó phóng
+chiếu tới hồi đai.
+Câu 36 (Case lâm sàng): Một bệnh nhân 55 tuổi được đưa
+vào cấp cứu sau một cơn ngừng tim. Sau khi hồi tỉnh, bệnh nhân hoàn toàn tỉnh
+táo nhưng không thể nhớ bất kỳ sự kiện nào xảy ra sau cơn ngừng tim (mất trí nhớ
+trước sự). Tuy nhiên, trí nhớ về các sự kiện xa trong quá khứ vẫn còn nguyên vẹn.
+Tế bào ở vùng nào của hải mã có khả năng bị tổn thương nặng nhất do thiếu oxy?
+A. Vùng CA1.
+B. Vùng CA3.
+C. Hồi răng.
+D. Bậc.
+Đáp án: A
+Giải thích: "Tế bào tháp vùng CA1 của hải mã rất
+dễ bị chết do thiếu ô xy thời gian ngắn, gây nên tình trạng quên thoáng
+qua". Đây là một đặc điểm lâm sàng kinh điển. Sự tổn thương chọn lọc của
+các tế bào tháp CA1 do thiếu máu/thiếu oxy là nguyên nhân phổ biến gây ra hội
+chứng mất trí nhớ trước sự.
+Câu 37 (Case lâm sàng): Một người đàn ông 60 tuổi,
+nghiện rượu lâu năm, đến khám vì lú lẫn, đi lại khó khăn và hay bịa chuyện để lấp
+vào khoảng trống trí nhớ (nói lảm nhảm). Khám thần kinh cho thấy bệnh nhân mất
+khả năng hình thành ký ức mới. Tổn thương do thiếu thiamine (vitamin B1) ở bệnh
+nhân này có khả năng ảnh hưởng đến cấu trúc nào nhất trong vòng Papez?
+A. Hồi răng và vùng CA3.
+B. Thể hạnh nhân.
+C. Thể vú và nhân đồi thị lưng giữa.
+D. Vỏ não nội khứu.
+Đáp án: C
+Giải thích: Tình trạng này là biểu hiện của hội chứng
+Korsakoff (mất trí do rượu), một biến chứng của thiếu hụt thiamine kéo dài thường
+thấy ở người nghiện rượu. Bệnh lý kinh điển của hội chứng này là tổn thương đối
+xứng hai bên ở thể vú và các nhân đồi thị (đặc biệt là nhân lưng giữa và nhân
+trước), là các trạm quan trọng của vòng Papez. Tổn thương này gây ra chứng mất
+trí nhớ trước sự nghiêm trọng và triệu chứng nói lảm nhảm.
+Câu 38: Sự toàn vẹn của vòng Papez là thiết yếu cho việc
+hồi tưởng lại các ký ức đã có từ lâu. Đúng hay Sai?
+A. Đúng
+B. Sai
+Đáp án: B
+Giải thích: Sai."Vòng Papez cần phải toàn vẹn ở
+ít nhất một bán cầu để có thể nhớ được các sự việc, sự kiện mới xảy ra. Nhưng
+vòng Papez toàn vẹn không phải là điều thiết yếu đối với việc hồi tưởng lại trí
+nhớ đã có vì chúng được lưu giữ ở nhiều vùng vỏ não". Do đó, bệnh nhân tổn
+thương vòng Papez bị mất trí nhớ trước sự nhưng vẫn còn trí nhớ lui sự.
+Câu 39: Mép vòm là cấu trúc chứa các sợi bắt chéo, kết
+nối cấu tạo hải mã của hai bán cầu. Các sợi này chủ yếu đi từ đâu tới đâu?
+A. Từ hải mã bán cầu này tới hải mã bán cầu đối bên.
+B. Từ hồi cạnh hải mã bán cầu này tới cấu tạo hải mã
+bán cầu đối bên.
+C. Từ thể vú bán cầu này tới thể vú bán cầu đối bên.
+D. Từ hồi đai bán cầu này tới hồi đai bán cầu đối bên.
+Đáp án: B
+Giải thích: Mép vòm (hay mép hải mã) được tạo nên bởi
+các sợi bắt chéo giữa hai trụ vòm. Các sợi này có nguồn gốc từ hồi cạnh hải mã
+của một bán cầu và đi tới cấu tạo hải mã của bán cầu đối bên, giúp liên kết chức
+năng giữa hai cấu tạo hải mã.
+Câu 40: "Đường ổ" là một con đường dẫn truyền
+thông tin từ vỏ nội khứu đến cấu tạo hải mã, song song với đường xuyên. Đúng
+hay sai?
+A. Đúng
+B. Sai
+Đáp án: A
+Giải thích: Đúng. Vỏ não nội khứu truyền thông tin đến
+cấu tạo hải mã qua hai con đường chính: đường xuyên đi tới hồi răng, và đường ổ
+đi qua lớp chất trắng ổ để tới các vùng CA và bậc.
+Câu 41: Bậc được coi là cấu trúc đầu ra chính của cấu
+tạo hải mã vì nó là nơi xuất phát của phần lớn các sợi trong cấu trúc nào?
+A. Bó đai.
+B. Vòm.
+C. Vân tận.
+D. Đường xuyên.
+Đáp án: B
+Giải thích: Bậc nhận các sợi đến từ vùng CA1 và diện nội
+khứu, và nó được xem là "nguồn chính của các sợi đi của cấu tạo hải
+mã". Các sợi trục từ bậc (cùng với các sợi từ hải mã) tạo thành vòm, con
+đường ly tâm chính yếu.
+Câu 42: Tổn thương ở cấu trúc nào sau đây sẽ làm gián
+đoạn trực tiếp nhất dòng thông tin từ hải mã đến vùng hạ đồi?
+A. Bó đai.
+B. Vân tận.
+C. Vòm.
+D. Bó vú-đồi thị.
+Đáp án: C
+Giải thích: Vòm là bó sợi chính mang thông tin ra khỏi
+cấu tạo hải mã. Các cột vòm tận cùng chủ yếu ở thể vú, một phần của vùng hạ đồi.
+Do đó, tổn thương vòm sẽ cắt đứt đường kết nối trực tiếp này.
+Câu 43: Vỏ não nội khứu có vai trò đặc biệt quan trọng
+vì nó tích hợp thông tin từ nhiều nguồn trước khi gửi đến hải mã. Nguồn thông
+tin này bao gồm:
+A. Chỉ thông tin khứu giác.
+B. Chỉ thông tin từ đồi thị.
+C. Thông tin khứu giác và thông tin cảm giác đủ loại từ
+vỏ thái dương.
+D. Chỉ thông tin vận động từ vỏ não trước trán.
+Đáp án: C
+Giải thích: Vỏ nội khứu có vai trò kép. Nó vừa là diện
+vỏ khứu giác, vừa là diện vỏ liên hợp cấp cao, tiếp nhận các sợi đến từ vỏ thái
+dương và các vùng vỏ não khác, mang đến "các thông tin cảm giác đủ loại".
+Điều này cho phép hải mã liên kết các loại thông tin khác nhau để tạo thành một
+ký ức thống nhất.
+Câu 44: Một bệnh nhân bị cắt bỏ cả hai thùy thái dương
+trong (bao gồm cả cấu tạo hải mã) để điều trị động kinh (trường hợp bệnh nhân
+H.M.) sẽ có biểu hiện nào sau đây?
+A. Mất hoàn toàn trí nhớ cũ (lui sự).
+B. Mất khả năng hình thành ký ức mới (trước sự).
+C. Mất khả năng nói.
+D. Bị liệt hoàn toàn.
+Đáp án: B
+Giải thích: Đây là trường hợp kinh điển trong lịch sử
+khoa học thần kinh. Bệnh nhân H.M., sau khi cắt bỏ hai cấu tạo hải mã, đã bị mất
+trí nhớ trước sự nghiêm trọng, không thể tạo ra bất kỳ ký ức tường thuật mới
+nào. Tuy nhiên, trí nhớ cũ và các loại trí nhớ khác (như trí nhớ thủ tục) vẫn
+còn. Điều này chứng tỏ vai trò thiết yếu của hải mã trong việc củng cố trí nhớ
+mới.
+Câu 45: Cấu trúc nào của hải mã có cấu trúc vỏ 3 lớp
+chuyển tiếp giữa vỏ 3 lớp của hải mã và vỏ 6 lớp của vỏ não mới?
+A. Hồi răng.
+B. Vùng CA3.
+C. Vùng CA1.
+D. Bậc.
+Đáp án: D
+Giải thích: Bậc thuộc hồi cạnh hải mã nhưng vỏ của nó
+không có cấu trúc 6 lớp điển hình của vỏ não mới. Thay vào đó, nó có "cấu
+trúc chuyển tiếp giữa hải mã và hồi cạnh hải mã", thể hiện vai trò trung
+gian của nó.
+ 
+Phần III: Phức hợp Hạnh nhân 
+Câu 46: Phức hợp nhân hạnh nhân (thể hạnh nhân) nằm ở
+đâu trong đại não?
+A. Ở cực trán, sâu trong hồi trán trên.
+B. Ở cực thái dương, phía trước đầu trước hải mã.
+C. Ở cực chẩm, gần rãnh cựa.
+D. Ở thùy đỉnh, trong hồi sau trung tâm.
+Đáp án: B
+Giải thích: Thể hạnh nhân là một nhóm nhân nằm ở phía
+sau-trong của cực thái dương. Vị trí của nó là ngay phía trước đầu của hải mã
+và sừng thái dương của não thất bên.
+Câu 47: Hai nhân chính của thể hạnh nhân được đề cập
+có vai trò quan trọng trong hệ viền là gì?
+A. Nhân vỏ-giữa và nhân lưng-bên.
+B. Nhân nền bên và nhân trung tâm.
+C. Nhân trên thị và nhân cạnh não thất.
+D. Nhân đuôi và nhân bèo.
+Đáp án: B
+Giải thích: Mặc dù thể hạnh nhân là một phức hợp nhiều
+nhân, hai nhân thuộc hệ viền là nhân nền bên và nhân trung tâm.
+Câu 48: Chức năng chính được gán cho thể hạnh nhân
+trong hệ viền là gì?
+A. Hình thành trí nhớ tường thuật.
+B. Lập kế hoạch và ra quyết định.
+C. Đáp ứng hành vi và cảm xúc, đặc biệt là sợ hãi và
+giận dữ.
+D. Điều hòa nhịp sinh học.
+Đáp án: C
+Giải thích: Các chức năng đáp ứng hành vi và cảm xúc của
+hệ viền chủ yếu gắn liền với thể hạnh nhân. Các nghiên cứu cho thấy nó hoạt động
+mạnh khi xử lý các kích thích gây cảm xúc và kích thích điện vào nó có thể gây
+ra cảm giác sợ hãi hoặc giận dữ.
+Câu 49: Thể hạnh nhân nhận thông tin cảm giác rộng rãi
+từ nhiều nguồn, NGOẠI TRỪ:
+A. Cảm giác thân thể.
+B. Cảm giác nội tạng.
+C. Thông tin thị giác.
+D. Thông tin vận động trực tiếp từ tủy sống.
+Đáp án: D
+Giải thích: Thể hạnh nhân nhận "thông tin rộng
+bao gồm cảm giác thân thể, cảm giác nội tạng, thông tin thị giác". Nó nhận
+thông tin cảm giác đã được xử lý từ đồi thị và vỏ não, chứ không nhận trực tiếp
+tín hiệu vận động thô từ tủy sống.
+Câu 50: Có hai đường ly tâm (đi ra) chính từ thể hạnh
+nhân. Đó là những đường nào?
+A. Vòm và bó vú-đồi thị.
+B. Vân tận và đường ly hạnh nhân bụng.
+C. Bó đai và dải chéo.
+D. Đường xuyên và sợi rêu.
+Đáp án: B
+Giải thích: Các sợi đi ra khỏi thể hạnh nhân được tổ
+chức thành hai con đường chính: vân tận, một bó sợi dài và cong, và đường ly hạnh
+nhân bụng, một con đường ngắn và tỏa rộng hơn.
+Câu 51: Vân tận là một bó sợi dài chạy theo chiều cong
+của cấu trúc nào?
+A. Thể chai.
+B. Đuôi nhân đuôi.
+C. Hải mã.
+D. Hồi đai.
+Đáp án: B
+Giải thích: Vân tận là một bó sợi có hình chữ C, chạy
+trong rãnh giữa nhân đuôi và đồi thị. Nó đi song song và theo chiều cong của
+đuôi nhân đuôi, phản ánh sự phát triển cong của các cấu trúc đại não.
+Câu 52: Đích đến chính của các sợi trong vân tận là
+các vùng nào?
+A. Vỏ não vận động và tiền vận động.
+B. Tiểu não và các nhân tiền đình.
+C. Vùng vách, vùng trước thị, và vùng hạ đồi trước.
+D. Các nhân đường đan và chất đen.
+Đáp án: C
+Giải thích: Hầu hết các sợi của vân tận sẽ tận cùng ở
+các cấu trúc thuộc phần trước của hệ viền, bao gồm vùng vách, vùng trước thị của
+hạ đồi, vùng hạ đồi trước và nhân cạp. Đây là con đường chính để hạnh nhân ảnh
+hưởng đến các chức năng nội tiết và hành vi.
+Câu 53: So với vân tận, đường ly hạnh nhân bụng có đặc
+điểm gì?
+A. Dài hơn và có tổ chức rõ ràng hơn.
+B. Gồm các sợi ngắn hơn và tỏa ra nhiều hướng hơn.
+C. Chỉ dẫn truyền thông tin khứu giác.
+D. Chỉ kết nối với hải mã.
+Đáp án: B
+Giải thích: Đường ly hạnh nhân bụng bao gồm các sợi ngắn
+hơn, đi thẳng và tỏa ra nhiều đích đến khác nhau, bao gồm vùng hạ đồi, đồi thị
+(nhân lưng giữa), vùng vách, nhân cạp và các nhân ở thân não. Nó được xem là một
+con đường "trực tiếp" và đa dạng hơn so với vân tận.
+Câu 54: Cả hai con đường ly tâm từ thể hạnh nhân (vân
+tận và đường ly hạnh nhân bụng) đều có đích đến chung là vùng nào?
+A. Vùng vách.
+B. Vỏ não trước trán.
+C. Hải mã.
+D. Tiểu não.
+Đáp án: A
+Giải thích: "Như vậy, vùng vách là đích đến của cả
+hai con đường từ thể hạnh nhân". Điều này cho thấy vai trò trung tâm của
+vùng vách trong việc tích hợp các tín hiệu cảm xúc từ hạnh nhân.
+Câu 55: Thông qua đường ly hạnh nhân bụng, thể hạnh
+nhân có thể ảnh hưởng đến các chức năng tự chủ ở thân não bằng cách gửi sợi đến
+các nhân nào?
+A. Nhân vận nhãn và nhân ròng rọc.
+B. Nhân lưng thần kinh X và nhân đơn độc.
+C. Các nhân ốc tai và nhân tiền đình.
+D. Nhân đỏ và chất đen.
+Đáp án: B
+Giải thích: Một số sợi của đường ly hạnh nhân bụng đi
+xuống thân não và tận cùng ở các nhân có chức năng tạng (tự chủ), như nhân lưng
+của thần kinh X (phó giao cảm) và nhân đơn độc (nhận cảm giác nội tạng). Điều
+này giải thích tại sao cảm xúc mạnh (như sợ hãi) có thể gây ra các phản ứng cơ
+thể như thay đổi nhịp tim, hô hấp.
+Câu 56 (Case lâm sàng): Một bệnh nhân sau chấn thương
+sọ não có tổn thương cả hai thể hạnh nhân. Bệnh nhân biểu hiện các triệu chứng
+của hội chứng Klüver-Bucy, bao gồm việc không còn cảm thấy sợ hãi, có xu hướng
+đưa mọi vật vào miệng và tăng hoạt động tình dục không phù hợp. Triệu chứng
+không còn sợ hãi (ví dụ, khi nhìn thấy một con rắn) là do mất khả năng nào?
+A. Mất khả năng nhìn thấy con rắn.
+B. Mất khả năng nhận biết và gán ý nghĩa cảm xúc cho mối
+đe dọa.
+C. Mất khả năng vận động để bỏ chạy.
+D. Mất trí nhớ về con rắn.
+Đáp án: B
+Giải thích: Tổn thương thể hạnh nhân không làm mất khả
+năng cảm giác (bệnh nhân vẫn nhìn thấy con rắn) hay vận động. Thay vào đó, nó
+làm mất khả năng xử lý và gán giá trị cảm xúc (đặc biệt là sự nguy hiểm, sợ
+hãi) cho kích thích cảm giác đó. Bệnh nhân nhận biết được đối tượng nhưng không
+hiểu được ý nghĩa cảm xúc của nó.
+Câu 57: Kích thích điện vào thể hạnh nhân của một người
+đang tỉnh táo có nhiều khả năng gây ra cảm giác gì nhất?
+A. Khoái cảm và hài lòng.
+B. Buồn ngủ.
+C. Sợ hãi và kích động.
+D. Cảm giác đói.
+Đáp án: C
+Giải thích: Các nghiên cứu kích thích não bộ trên người
+đã chỉ ra rằng việc kích thích vào thể hạnh nhân thường gây ra "cảm giác sợ
+hãi và đôi khi là sự kích động hay giận dữ", khẳng định vai trò trung tâm
+của nó trong các cảm xúc tiêu cực và phản ứng phòng vệ.
+Câu 58: Nhân nền bên của hạnh nhân có vai trò chính là
+gì?
+A. Là cổng ra chính cho các tín hiệu tự chủ.
+B. Là cổng vào chính, nhận thông tin cảm giác đã được
+xử lý từ vỏ não và đồi thị.
+C. Chỉ xử lý thông tin khứu giác.
+D. Gây ra giấc ngủ REM.
+Đáp án: B
+Giải thích: Nhân nền bên là phần lớn nhất của thể hạnh
+nhân và là nơi tiếp nhận chính các thông tin cảm giác đa phương thức từ các
+vùng vỏ não liên hợp và đồi thị. Nó đóng vai trò như "cổng vào" để
+đánh giá các kích thích.
+Câu 59: Nhân trung tâm của hạnh nhân có vai trò chính
+là gì?
+A. Là cổng vào chính cho thông tin từ hải mã.
+B. Là cổng ra chính, điều khiển các đáp ứng tự chủ và
+hành vi thông qua kết nối với hạ đồi và thân não.
+C. Lưu trữ trí nhớ dài hạn.
+D. Nhận biết khuôn mặt.
+Đáp án: B
+Giải thích: Nhân trung tâm nhận thông tin đã được xử
+lý từ nhân nền bên và hoạt động như "cổng ra" chính của thể hạnh
+nhân. Nó phóng chiếu tới vùng hạ đồi và các nhân ở thân não (như chất xám quanh
+cống, nhân lưng thần kinh X) để khởi phát các đáp ứng sinh lý và hành vi liên
+quan đến cảm xúc.
+Câu 60: Sự kết nối qua lại giữa thể hạnh nhân và vỏ
+não trước trán (đặc biệt là vùng ổ mắt) có ý nghĩa chức năng gì?
+A. Giúp điều khiển vận động mắt.
+B. Giúp hình thành trí nhớ không gian.
+C. Cho phép vỏ não trước trán điều tiết, kiểm soát các
+phản ứng cảm xúc do hạnh nhân tạo ra.
+D. Giúp xử lý âm thanh.
+Đáp án: C
+Giải thích: Vỏ não trước trán, với vai trò là trung
+tâm chức năng điều hành, có các kết nối hai chiều mạnh mẽ với thể hạnh nhân. Điều
+này cho phép một sự điều khiển "từ trên xuống", trong đó vỏ não trước
+trán có thể ức chế hoặc điều chỉnh các phản ứng cảm xúc bột phát do hạnh nhân
+khởi xướng, giúp hành vi phù hợp với bối cảnh xã hội.
+Câu 61: Vùng vỏ não của móc có liên quan chặt chẽ đến
+chức năng gì?
+A. Vận động.
+B. Khứu giác.
+C. Thị giác.
+D. Thăng bằng.
+Đáp án: B
+Giải thích: Vùng vỏ của móc được xem là một phần của vỏ
+não khứu giác sơ cấp. Nó vây quanh các nhân của thể hạnh nhân, và sự gần gũi
+này giải thích tại sao mùi hương có thể gợi lên những ký ức và cảm xúc mạnh mẽ.
+Câu 62: Tổn thương đồng thời cả thể hạnh nhân và cấu tạo
+hải mã thường gây ra rối loạn hỗn hợp về:
+A. Vận động và cảm giác.
+B. Thị giác và thính giác.
+C. Hành vi và nhận thức (trí nhớ).
+D. Ngôn ngữ và tính toán.
+Đáp án: C
+Giải thích: Do vị trí giải phẫu gần nhau trong thùy
+thái dương, các tổn thương (như đột quỵ, chấn thương, phẫu thuật) thường ảnh hưởng
+đến cả hai cấu trúc. Điều này dẫn đến một hội chứng phức tạp bao gồm cả rối loạn
+cảm xúc và hành vi (do tổn thương hạnh nhân) và rối loạn trí nhớ (do tổn thương
+hải mã).
+Câu 63: Con đường nào cho phép hạnh nhân ảnh hưởng đến
+việc giải phóng các hormone gây stress từ vùng hạ đồi?
+A. Cả vân tận và đường ly hạnh nhân bụng.
+B. Chỉ có vòm.
+C. Chỉ có bó đai.
+D. Chỉ có đường xuyên.
+Đáp án: A
+Giải thích: Cả hai đường ra chính của hạnh nhân, vân tận
+và đường ly hạnh nhân bụng, đều có các sợi tận cùng ở vùng hạ đồi. Vùng hạ đồi
+kiểm soát tuyến yên và hệ thần kinh tự chủ, do đó, thông qua các kết nối này, hạnh
+nhân có thể khởi động trục hạ đồi-tuyến yên-thượng thận, dẫn đến giải phóng
+cortisol và các phản ứng stress khác.
+Câu 64: Vùng vách phóng chiếu lên các nhân cương qua
+bó sợi nào?
+A. Vân tận.
+B. Vòm.
+C. Vân tủy đồi thị.
+D. Bó giữa của não trước.
+Đáp án: C
+Giải thích: Sau khi nhận tín hiệu từ hạnh nhân và hải
+mã, vùng vách sẽ phóng chiếu lên các nhân cương của vùng trên đồi. Con đường
+cho sự phóng chiếu này là vân tủy đồi thị.
+Câu 65: Nhân nền của chất vô danh nhận sợi từ hạnh
+nhân qua đường ly hạnh nhân bụng và sau đó phóng chiếu lên đâu?
+A. Toàn bộ vỏ đại não.
+B. Chỉ hải mã.
+C. Chỉ tiểu não.
+D. Tủy sống.
+Đáp án: A
+Giải thích: Một số sợi của đường ly hạnh nhân bụng tận
+cùng ở nhân nền của Meynert (thuộc chất vô danh). Nhân này là nguồn cung cấp
+acetylcholine chính cho toàn bộ vỏ đại não, có vai trò trong sự chú ý và tỉnh
+táo. Qua con đường này, hạnh nhân có thể điều chỉnh mức độ chú ý của vỏ não đối
+với các kích thích có ý nghĩa cảm xúc.
+ 
+Phần IV: Các nhân Tích hợp và Chi phối 
+Câu 66: Cấu trúc nào được coi là trung tâm cao nhất
+chi phối các hoạt động tự chủ của cơ thể như điều hòa thân nhiệt, cân bằng nội
+môi và tiết hormone?
+A. Đồi thị.
+B. Vùng hạ đồi.
+C. Thể hạnh nhân.
+D. Hồi đai.
+Đáp án: B
+Giải thích: Mặc dù có kích thước nhỏ, vùng hạ đồi có
+vai trò cực kỳ quan trọng và được coi là "trung tâm cao nhất chi phối các
+hoạt động tự chủ của cơ thể". Nó là nơi hội tụ các tín hiệu từ hệ viền và
+điều khiển các đáp ứng sinh lý tương ứng.
+Câu 67: Trong hệ viền, các nhân thể vú của vùng hạ đồi
+là đích đến chính của cấu trúc nào?
+A. Vòm (từ hải mã).
+B. Vân tận (từ hạnh nhân).
+C. Bó đai (từ hồi đai).
+D. Các sợi từ vỏ não trước trán.
+Đáp án: A
+Giải thích: Các nhân thể vú là một phần quan trọng của
+vùng hạ đồi và là đích đến chính của các sợi từ cột vòm, mang thông tin từ cấu
+tạo hải mã. Đây là một liên kết then chốt trong vòng Papez.
+Câu 68: Bó vú-đồi thị là một trong bốn đường ly tâm lớn
+nhất của hệ viền, dẫn truyền thông tin từ đâu đến đâu?
+A. Từ thể vú đến nhân đồi thị trước.
+B. Từ hải mã đến thể vú.
+C. Từ hạnh nhân đến đồi thị.
+D. Từ thể vú đến hồi đai.
+Đáp án: A
+Giải thích: Bó vú-đồi thị là một bó sợi rõ rệt xuất
+phát từ các nhân của thể vú và đi lên để tận cùng ở các nhân trước của đồi thị.
+Đây là con đường chính để thông tin từ vòng Papez được chuyển tiếp lên vỏ não
+(thông qua đồi thị).
+Câu 69: Các nhân vách nhận các sợi đến từ hải mã và hạnh
+nhân thông qua các đường nào?
+A. Từ hải mã qua vòm và từ hạnh nhân qua vân tận.
+B. Từ hải mã qua bó đai và từ hạnh nhân qua vòm.
+C. Chỉ từ hải mã qua vòm.
+D. Chỉ từ hạnh nhân qua vân tận.
+Đáp án: A
+Giải thích: Các nhân vách là một điểm hội tụ quan trọng.
+Chúng nhận các sợi đến từ hải mã thông qua vòm, và nhận các sợi đến từ hạnh
+nhân thông qua cả vân tận và đường ly hạnh nhân bụng.
+Câu 70: Kích thích liên tục vào các nhân vách trên người
+được ghi nhận là đưa đến cảm giác gì?
+A. Sợ hãi và lo âu.
+B. Giận dữ và hung hăng.
+C. Dễ chịu và hài lòng.
+D. Buồn ngủ.
+Đáp án: C
+Giải thích: Trái ngược với tổn thương gây giận dữ, các
+nghiên cứu kích thích cho thấy việc "kích thích liên tục vào các nhóm nhân
+ở đây lại đưa đến các cảm giác dễ chịu và hài lòng". Điều này cho thấy các
+nhân vách có vai trò trong hệ thống thưởng của não bộ.
+Câu 71: Nhân cạp là một phần của cấu trúc lớn nào và
+là phần chính của cấu trúc nào?
+A. Là một phần của đồi thị và là phần chính của vân
+lưng.
+B. Là một phần của các nhân nền và là phần chính của
+vân bụng.
+C. Là một phần của hải mã và là phần chính của hồi
+răng.
+D. Là một phần của hạnh nhân và là phần chính của nhân
+trung tâm.
+Đáp án: B
+Giải thích: Nhân cạp nằm ở nền não trước, tại nơi hợp
+nhất giữa đầu nhân đuôi và nhân bèo. Về mặt giải phẫu, nó thuộc các nhân nền và
+được coi là thành phần chính của thể vân bụng.
+Câu 72: Nhân cạp nhận các sợi trục mang dopamine từ cấu
+trúc nào của trung não?
+A. Chất đen.
+B. Nhân đỏ.
+C. Vùng trần bụng (VTA).
+D. Chất xám quanh cống.
+Đáp án: C
+Giải thích: Nhân cạp là đích đến chính của đường
+dopamine trung não-viền. Các sợi trục mang dopamine này xuất phát từ các nơron ở
+vùng trần bụng (VTA) của trung não và đi trong bó giữa của não trước để tới
+nhân cạp.
+Câu 73 (Case lâm sàng): Một người sử dụng cocaine báo
+cáo cảm giác "phê" và khoái cảm mãnh liệt. Cơ chế thần kinh chính gây
+ra cảm giác này là do cocaine làm tăng nồng độ dopamine ở đâu?
+A. Vỏ não thị giác.
+B. Tiểu não.
+C. Nhân cạp.
+D. Tủy sống.
+Đáp án: C
+Giải thích: Nhân cạp là trung tâm của hệ thống thưởng.
+Lượng dopamine ở nhân cạp tăng lên khi cơ thể trải nghiệm các kích thích gây
+khoái cảm, bao gồm cả "khoái cảm gây nghiện" từ các chất như cocaine.
+Cocaine ngăn chặn tái hấp thu dopamine, làm tăng nồng độ của nó trong khe synap
+tại nhân cạp, gây ra cảm giác hưng phấn.
+Câu 74: Nhân cạp được cho là nơi lưu giữ thông tin về
+các trải nghiệm tích cực (thưởng) và tiêu cực (phạt) để làm gì?
+A. Để hình thành trí nhớ tường thuật.
+B. Để điều khiển vận động.
+C. Để thúc đẩy hành vi lặp lại trải nghiệm tích cực và
+tránh trải nghiệm tiêu cực trong tương lai.
+D. Để điều hòa thân nhiệt.
+Đáp án: C
+Giải thích: Nhân cạp không chỉ tạo ra cảm giác khoái cảm
+tức thời mà còn tham gia vào quá trình học tập liên quan đến phần thưởng. Nó
+lưu giữ thông tin về giá trị của các trải nghiệm, giúp cá thể bị "thúc đẩy,
+hấp dẫn bởi trải nghiệm tích cực và tránh gặp lại trải nghiệm tiêu cực"
+trong tương lai, đây là cơ sở của động lực và hành vi có mục tiêu.
+Câu 75: Cương nhận sợi đến chủ yếu từ vùng nào và gửi
+sợi đi chủ yếu tới đâu?
+A. Nhận từ vùng vách, gửi tới các nhân trung não.
+B. Nhận từ hải mã, gửi tới vỏ não trước trán.
+C. Nhận từ hạnh nhân, gửi tới tủy sống.
+D. Nhận từ vỏ não, gửi tới tiểu não.
+Đáp án: A
+Giải thích: Cương là một trạm chuyển tiếp quan trọng.
+Nó nhận một lượng lớn sợi đến từ vùng vách (qua vân tủy đồi thị) và từ các cấu
+trúc khác của hệ viền. Đường ra chính của nó hướng tới các nhân ở trung não,
+như nhân gian cuống và các nhân đường đan. Cương được cho là có vai trò trong
+việc xử lý các kết quả tiêu cực và sự thất vọng.
+Câu 76: Chất xám quanh cống (PAG) có vai trò quan trọng
+trong cơ chế nào do có nhiều thụ thể opioid?
+A. Cơ chế gây nghiện.
+B. Cơ chế giảm đau.
+C. Cơ chế tạo giấc mơ.
+D. Cơ chế học ngôn ngữ.
+Đáp án: B
+Giải thích: Chất xám quanh cống là một trung tâm quan
+trọng trong hệ thống giảm đau nội sinh của cơ thể. Sự hiện diện của nhiều thụ
+thể opioid (endorphin, enkephalin) cho phép nó điều chỉnh cảm giác đau bằng
+cách ức chế các tín hiệu đau đi lên từ tủy sống. Các thuốc giảm đau nhóm opioid
+như morphin cũng tác động chủ yếu tại đây.
+Câu 77: Các nhân đường đan nằm dọc theo đường giữa của
+thân não và là nguồn cung cấp chính của chất dẫn truyền thần kinh nào cho toàn
+bộ não bộ?
+A. Dopamine.
+B. Acetylcholine.
+C. Serotonin.
+D. GABA.
+Đáp án: C
+Giải thích: Các nhân đường đan chứa phần lớn các nơron
+tiết serotonin của não. Các nơron này phóng chiếu rộng rãi đến khắp các vùng của
+hệ thần kinh trung ương, bao gồm cả hệ viền, và có vai trò điều biến cảm xúc,
+tâm trạng, giấc ngủ và nhận thức.
+Câu 78: Con đường serotonin từ các nhân đường đan đến
+hệ viền tham gia điều biến chức năng nào?
+A. Chỉ điều khiển vận động.
+B. Chỉ xử lý thị giác.
+C. Điều biến cảm xúc, tâm trạng, và phản ứng với căng
+thẳng.
+D. Chỉ điều hòa thăng bằng.
+Đáp án: C
+Giải thích: Con đường serotonin tới hệ viền (hạ đồi, hạnh
+nhân, hải mã) có vai trò cực kỳ quan trọng trong việc điều chỉnh hàng loạt chức
+năng, bao gồm "điều biến cảm xúc, tâm trạng, phản ứng với căng thẳng
+(stress) và nhận thức". Sự rối loạn của hệ thống này có liên quan đến các
+bệnh lý như trầm cảm và lo âu.
+Câu 79: Bó giữa của não trước (MFB) là một đường dẫn
+truyền phức tạp chứa các sợi đi lên và đi xuống, kết nối vùng hạ đồi, các nhân
+vách với cấu trúc nào ở trung não?
+A. Củ não sinh tư trên.
+B. Nhân đỏ.
+C. Vùng trần bụng và các nhân đường đan.
+D. Nhân thần kinh sọ.
+Đáp án: C
+Giải thích: Bó giữa của não trước là một "siêu xa
+lộ" hai chiều. Nó chứa các sợi đi lên (ví dụ, đường dopamine từ VTA tới
+nhân cạp) và các sợi đi xuống (ví dụ, từ hạ đồi tới các nhân tự chủ ở thân
+não). Nó kết nối các cấu trúc quan trọng của hệ viền ở não trước với các trung
+tâm điều biến ở trung não như VTA và các nhân đường đan.
+Câu 80: Bốn đường ly tâm lớn nhất của hệ viền là vòm,
+vân tận, đường ly hạnh nhân bụng và bó nào sau đây?
+A. Bó đai.
+B. Bó vú-đồi thị.
+C. Bó dọc giữa.
+D. Dải tủy-đồi thị.
+Đáp án: B
+Giải thích: Bốn đường ly tâm (đường ra) lớn nhất của hệ
+viền bao gồm: (1) Vòm (từ hải mã), (2) Vân tận (từ hạnh nhân), (3) Đường ly hạnh
+nhân bụng (từ hạnh nhân), và (4) Bó vú-đồi thị (từ thể vú của hạ đồi).
+Câu 81: Các nhân nền (thể vân) nhận sợi đến từ tất cả
+các vùng vỏ não, bao gồm cả các vùng vỏ của thùy viền. Đúng hay sai?
+A. Đúng
+B. Sai
+Đáp án: A
+Giải thích: Đúng."Thực chất, các nhân nền nhận sợi
+đến của tất cả các vùng vỏ não". Điều này cho phép các nhân nền tích hợp
+thông tin cảm xúc và động lực từ hệ viền với các thông tin khác để lựa chọn và
+thực hiện hành vi phù hợp.
+Câu 82: Vùng trần bụng (VTA) có kết nối phong phú với
+thể vân, thể hạnh nhân, các nhân vách và đặc biệt là cấu trúc nào?
+A. Nhân cạp.
+B. Hồi đai.
+C. Tiểu não.
+D. Đồi thị.
+Đáp án: A
+Giải thích: VTA có kết nối đặc biệt quan trọng và
+phong phú với nhân cạp. Đường VTA-nhân cạp sử dụng dopamine là cốt lõi của hệ
+thống thưởng và là mục tiêu của nhiều loại thuốc gây nghiện.
+Câu 83: Sự tương tác của chất xám quanh cống (PAG) với
+vùng hạ đồi và đồi thị giúp nó có vai trò trong các hành vi nào?
+A. Hành vi xã hội.
+B. Hành vi tự bảo vệ.
+C. Hành vi tìm kiếm thức ăn.
+D. Hành vi xây tổ.
+Đáp án: B
+Giải thích: PAG nhận tín hiệu đau và các tín hiệu đe dọa
+khác (từ hạnh nhân, hạ đồi). Sự tích hợp này cho phép nó điều phối các phản ứng
+phòng vệ hoặc tự bảo vệ phức tạp (ví dụ: đứng im, bỏ chạy, hoặc chiến đấu),
+cũng như các phản ứng tự chủ đi kèm.
+Câu 84 (Case lâm sàng): Một bệnh nhân bị trầm cảm nặng
+được điều trị bằng thuốc ức chế tái hấp thu serotonin có chọn lọc (SSRI). Thuốc
+này có tác dụng chính là làm tăng lượng serotonin tại các synap của các nơron
+xuất phát từ đâu?
+A. Vùng trần bụng.
+B. Các nhân đường đan.
+C. Chất đen.
+D. Nhân cạp.
+Đáp án: B
+Giải thích: Các nhân đường đan là nguồn cung cấp
+serotonin chính cho não bộ. Các thuốc SSRI hoạt động bằng cách ngăn chặn sự tái
+hấp thu serotonin vào các đầu tận cùng của các nơron này, làm tăng nồng độ
+serotonin trong khe synap và tăng cường tác động của nó lên các cấu trúc của hệ
+viền như hạnh nhân và hải mã, giúp cải thiện tâm trạng.
+Câu 85: Nhóm nhân nào của vùng hạ đồi hoạt hóa hệ thần
+kinh giao cảm khi nhận kích thích?
+A. Nhóm nhân trước.
+B. Nhóm nhân giữa.
+C. Nhóm nhân sau.
+D. Các nhân trên thị.
+Đáp án: C
+Giải thích: Nhóm nhân sau của vùng hạ đồi, bao gồm
+nhân sau và các nhân vú, có chức năng chính là hoạt hóa hệ thần kinh giao cảm,
+gây ra các phản ứng "chiến đấu hoặc bỏ chạy" (tăng nhịp tim, huyết
+áp, v.v.) khi cơ thể đối mặt với stress hoặc nguy hiểm.
+ 
+Phần V: Vỏ não Trước trán - "Giám đốc Điều hành" 
+Câu 86: Vỏ não trước trán được coi là một trong những
+trung tâm quan trọng nhất của các chức năng nào sau đây?
+A. Chức năng cảm giác sơ cấp.
+B. Chức năng thăng bằng.
+C. Chức năng cấp cao.
+D. Chức năng hô hấp và tuần hoàn.
+Đáp án: C
+Giải thích: Vỏ não trước trán (PFC) là đỉnh cao của hệ
+thống xử lý thần kinh, chịu trách nhiệm cho các chức năng cấp cao hay chức năng
+điều hành, bao gồm lập kế hoạch, ra quyết định, duy trì sự chú ý, trí nhớ hoạt
+động, và điều hòa hành vi theo mục tiêu và quy tắc xã hội.
+Câu 87: Vùng nào của vỏ não trước trán có nhiều kết nối
+với thể hạnh nhân và được xem là trung tâm điều tiết cảm xúc?
+A. Vỏ não trước trán lưng-bên.
+B. Vỏ não trước trán giữa.
+C. Vỏ não trước trán ổ mắt.
+D. Vỏ não tiền vận động.
+Đáp án: C
+Giải thích: Vỏ não trước trán ổ mắt (OFC) có các kết nối
+hai chiều mạnh mẽ với thể hạnh nhân. Mối liên kết này rất quan trọng cho việc
+đánh giá giá trị cảm xúc của các kích thích và điều chỉnh các phản ứng cảm xúc
+cho phù hợp với hoàn cảnh, tức là "điều tiết cảm xúc".
+Câu 88: Vùng nào của vỏ não trước trán chủ yếu kết nối
+với hải mã và có vai trò quan trọng trong trí nhớ hoạt động?
+A. Vỏ não trước trán lưng-bên.
+B. Vỏ não trước trán ổ mắt.
+C. Vỏ não trước trán bụng-giữa.
+D. Vỏ não đai trước.
+Đáp án: A
+Giải thích: Vỏ não trước trán lưng-bên (DLPFC) có các
+kết nối chính với hải mã và các vùng vỏ não liên hợp khác. Nó đóng vai trò
+trung tâm trong trí nhớ hoạt động - khả năng giữ và thao tác thông tin trong
+tâm trí trong một thời gian ngắn để thực hiện các nhiệm vụ phức tạp.
+Câu 89 (Case lâm sàng): Một bệnh nhân nam 45 tuổi bị
+chấn thương sọ não do tai nạn giao thông, tổn thương chủ yếu ở vùng trán hai
+bên. Sau khi hồi phục, gia đình nhận thấy tính cách của ông thay đổi hoàn toàn:
+ông trở nên bốc đồng, dễ nổi nóng, có những hành vi xã hội không phù hợp và mất
+khả năng lập kế hoạch cho tương lai. Tổn thương ở vùng nào có khả năng giải
+thích rõ nhất cho sự thay đổi này?
+A. Vỏ não vận động.
+B. Vỏ脑 thị giác.
+C. Vỏ não trước trán, đặc biệt là vùng ổ mắt.
+D. Tiểu não.
+Đáp án: C
+Giải thích: Đây là một case kinh điển của hội chứng
+thùy trán, tương tự trường hợp Phineas Gage. Tổn thương vỏ não trước trán, đặc
+biệt là vùng ổ mắt (OFC) và vùng giữa, làm mất đi khả năng "điều
+hành" và "điều tiết cảm xúc". Bệnh nhân mất khả năng ức chế các
+xung động từ hệ viền (như hạnh nhân), dẫn đến hành vi bốc đồng, cảm xúc không ổn
+định và không phù hợp với quy tắc xã hội.
+Câu 90: Phẫu thuật cắt chất trắng của vỏ trước trán,
+do Moniz đề xuất, nhằm mục đích gì?
+A. Cắt bỏ các khối u ở thùy trán.
+B. Điều trị bệnh Parkinson.
+C. Cắt các sợi tiếp nối vỏ trước trán với các vùng não
+khác để chữa các chứng loạn thần.
+D. Điều trị chứng mất trí nhớ.
+Đáp án: C
+Giải thích: Phẫu thuật này được thực hiện với giả thuyết
+rằng việc cắt đứt các kết nối giữa vỏ não trước trán và các cấu trúc dưới vỏ
+(như đồi thị và các phần khác của hệ viền) sẽ làm giảm bớt các triệu chứng lo
+âu, kích động và suy nghĩ ám ảnh ở bệnh nhân tâm thần nặng. Mặc dù có hiệu quả
+trong việc "làm dịu" bệnh nhân, nó gây ra những thay đổi nhân cách
+nghiêm trọng.
+Câu 91: Vỏ não trước trán nhận các đường dẫn truyền thần
+kinh chính từ nhân nào của đồi thị?
+A. Nhân trước.
+B. Nhân bụng sau bên.
+C. Nhân lưng-giữa.
+D. Thể gối ngoài.
+Đáp án: C
+Giải thích: Có một mối liên kết hai chiều rất mạnh mẽ
+và đặc hiệu giữa vỏ não trước trán và nhân lưng-giữa của đồi thị. Tổn thương một
+trong hai cấu trúc này có thể gây ra các triệu chứng tương tự nhau liên quan đến
+chức năng điều hành.
+Câu 92: Mối quan hệ chức năng giữa vỏ não trước trán
+(PFC) và hệ viền có thể được mô tả tốt nhất như thế nào?
+A. PFC hoạt động độc lập với hệ viền.
+B. Hệ viền điều khiển hoàn toàn hoạt động của PFC.
+C. PFC cung cấp sự điều khiển "từ trên xuống",
+điều tiết các xung động và cảm xúc do hệ viền tạo ra.
+D. PFC chỉ nhận thông tin từ hệ viền mà không gửi tín
+hiệu ngược lại.
+Đáp án: C
+Giải thích: Mối quan hệ này là một sự tương tác hai
+chiều, nhưng vai trò quan trọng nhất của PFC là thực hiện sự kiểm soát nhận thức
+và điều hành đối với các quá trình cảm xúc và động lực cơ bản hơn của hệ viền.
+PFC hoạt động như một "giám đốc điều hành" hay một "cái
+phanh", đánh giá và điều chỉnh các phản ứng của hệ viền để đảm bảo hành vi
+phù hợp và hướng tới mục tiêu dài hạn.
+Câu 93: Một người đang cố gắng giải một bài toán khó,
+đòi hỏi phải ghi nhớ nhiều bước và quy tắc tạm thời. Vùng não nào đang hoạt động
+mạnh mẽ nhất để duy trì các thông tin này trong "trí nhớ hoạt động"?
+A. Thể hạnh nhân.
+B. Vỏ não trước trán lưng-bên (DLPFC).
+C. Vùng hạ đồi.
+D. Hồi răng.
+Đáp án: B
+Giải thích: Nhiệm vụ này là một ví dụ điển hình của việc
+sử dụng trí nhớ hoạt động. Vỏ não trước trán lưng-bên (DLPFC) là cấu trúc chủ
+chốt cho chức năng này, giúp "giữ" thông tin trực tuyến và thao tác với
+nó để giải quyết vấn đề.
+Câu 94: Vỏ não trước trán có liên kết hai chiều với
+nhiều cấu trúc của hệ viền, NGOẠI TRỪ cấu trúc nào sau đây được liệt kê?
+A. Hồi đai.
+B. Vùng hạ đồi.
+C. Nhân cạp.
+D. Các nhân đường đan.
+Đáp án: D
+Giải thích: Vỏ não trước trán có liên kết hai chiều mạnh
+mẽ với hồi đai, vùng hạ đồi, và nhân cạp. Mặc dù nó nhận các sợi điều biến
+serotonin từ các nhân đường đan, nhưng không có một đường kết nối hai chiều trực
+tiếp và mạnh mẽ như với ba cấu trúc kia. Các nhân đường đan chủ yếu gửi các sợi
+đi tỏa rộng.
+Câu 95: Sự suy giảm chức năng của vỏ não trước trán
+liên quan đến lão hóa có thể giải thích cho hiện tượng nào thường thấy ở người
+lớn tuổi?
+A. Giảm thị lực.
+B. Tăng khả năng học ngôn ngữ mới.
+C. Khó khăn hơn trong việc thực hiện nhiều nhiệm vụ
+cùng lúc và suy giảm trí nhớ hoạt động.
+D. Cải thiện phản xạ.
+Đáp án: C
+Giải thích: Các chức năng điều hành do vỏ não trước
+trán đảm nhiệm, như trí nhớ hoạt động, chuyển đổi giữa các nhiệm vụ, và ức chế
+các thông tin không liên quan, có xu hướng suy giảm theo tuổi tác. Điều này giải
+thích tại sao người lớn tuổi thường gặp khó khăn hơn khi phải xử lý nhiều việc
+cùng một lúc hoặc ghi nhớ thông tin tạm thời.
+Câu 96: Tổn thương vùng ổ mắt của vỏ não trước trán có
+nhiều khả năng gây ra triệu chứng nào nhất?
+A. Mất trí nhớ trước sự.
+B. Mù vỏ não.
+C. Hành vi xã hội không phù hợp và mất kiểm soát cảm
+xúc.
+D. Mất khả năng phối hợp vận động.
+Đáp án: C
+Giải thích: Do kết nối chặt chẽ với thể hạnh nhân,
+vùng ổ mắt của vỏ não trước trán rất quan trọng trong việc điều tiết cảm xúc và
+hành vi xã hội. Tổn thương vùng này làm mất khả năng ức chế các hành vi bốc đồng,
+dẫn đến các biểu hiện như dễ cáu gắt, nói năng không phù hợp, và không nhận thức
+được các quy tắc xã hội.
+Câu 97: "Nhân cách" và các hành vi xã hội phức
+tạp của con người được cho là phụ thuộc rất nhiều vào sự toàn vẹn của cấu trúc
+nào?
+A. Thân não.
+B. Vỏ não trước trán.
+C. Tủy sống.
+D. Hải mã.
+Đáp án: B
+Giải thích: Vỏ não trước trán được coi là nền tảng thần
+kinh của nhân cách, khả năng phán đoán, và hành vi xã hội. Các trường hợp tổn
+thương thùy trán đã chứng minh một cách rõ ràng rằng sự phá hủy cấu trúc này có
+thể làm thay đổi hoàn toàn nhân cách của một người.
+Câu 98: Vỏ não trước trán và hồi đai có mối liên kết
+hai chiều chặt chẽ. Mối liên kết này quan trọng cho chức năng nào?
+A. Điều hòa nhịp thở.
+B. Tích hợp thông tin nhận thức (từ PFC) và thông tin
+cảm xúc (từ hồi đai) để điều khiển sự chú ý.
+C. Xử lý vị giác.
+D. Kiểm soát thăng bằng.
+Đáp án: B
+Giải thích: Hồi đai, đặc biệt là phần trước, được coi
+là một giao diện quan trọng giữa cảm xúc và nhận thức. Nó nhận thông tin từ các
+cấu trúc cảm xúc và cũng nhận các tín hiệu điều khiển từ vỏ não trước trán. Sự
+tương tác này cho phép sự chú ý được hướng đến các kích thích quan trọng cả về
+mặt cảm xúc và nhận thức.
+Câu 99: Một bệnh nhân có khả năng nhớ lại các sự kiện
+trong quá khứ một cách chi tiết (trí nhớ tường thuật tốt) nhưng lại gặp khó
+khăn nghiêm trọng trong việc quyết định nên mặc quần áo gì hoặc ăn gì cho bữa
+sáng. Sự phân ly chức năng này gợi ý tổn thương ở đâu và bảo tồn ở đâu?
+A. Tổn thương vỏ não trước trán, bảo tồn hải mã.
+B. Tổn thương hải mã, bảo tồn vỏ não trước trán.
+C. Tổn thương cả hai.
+D. Tổn thương tiểu não, bảo tồn vỏ não cảm giác.
+Đáp án: A
+Giải thích: Khả năng nhớ lại sự kiện cho thấy cấu tạo
+hải mã và các mạch liên quan vẫn còn nguyên vẹn. Tuy nhiên, việc không thể đưa
+ra các quyết định đơn giản hàng ngày là một dấu hiệu kinh điển của rối loạn chức
+năng điều hành, do tổn thương vỏ não trước trán.
+Câu 100: Tóm lại, vai trò tổng thể của vỏ não trước
+trán trong mạng lưới thần kinh là gì?
+A. Là một trạm chuyển tiếp cảm giác đơn thuần.
+B. Là trung tâm khởi phát các vận động tự động.
+C. Là nơi tích hợp thông tin đa phương thức để tạo ra
+các hành vi có mục tiêu, linh hoạt và phù hợp với hoàn cảnh.
+D. Là nơi lưu trữ vĩnh viễn tất cả các loại ký ức.
+Đáp án: C
+Giải thích: Đây là mô tả chính xác nhất về vai trò của
+vỏ não trước trán. Nó không chỉ đơn thuần xử lý một loại thông tin mà tích hợp
+các tín hiệu từ môi trường bên ngoài, trạng thái nội tại của cơ thể (từ hệ viền),
+và các ký ức đã có để đưa ra các quyết định và hành vi phức tạp, có mục đích.
